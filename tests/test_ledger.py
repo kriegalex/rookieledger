@@ -271,6 +271,23 @@ class GroupLog(unittest.TestCase):
             self.assertEqual([row[1:3] for row in lc.group_log(con)], [(1794800102, 10)], "lines are kept for a while only")
             con.close()
 
+    def test_kept_without_a_sort_or_a_file(self):
+        # The service may run with no writable folder but the database's. A sort that outgrows SQLite's cache would
+        # need a file elsewhere: the lines to drop are read from an index, and any sort left stays in memory.
+        with tempfile.TemporaryDirectory() as tmp:
+            con = lc.connect(Path(tmp) / "ledger.sqlite")
+            self.assertEqual(con.execute("PRAGMA temp_store").fetchone()[0], 2, "temporary data in memory")
+            statements = []
+            con.set_trace_callback(statements.append)   # with the values in place
+            lc.store_group_log(con, "0876cf1e", self.lines(SAVED + GROUP), 1795000000)
+            con.set_trace_callback(None)
+            deletes = [statement for statement in statements if statement.startswith("DELETE")]
+            self.assertEqual(len(deletes), 2, statements)
+            for statement in deletes:
+                plan = [row[3] for row in con.execute("EXPLAIN QUERY PLAN " + statement)]
+                self.assertFalse([step for step in plan if "TEMP B-TREE" in step], plan)
+            con.close()
+
 
 class QuestItems(unittest.TestCase):
     def saved(self, old=None, new=None):

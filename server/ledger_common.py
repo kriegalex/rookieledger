@@ -402,6 +402,11 @@ def connect(path=DB_PATH):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(path, timeout=30)
+    # A sort or an index being built that outgrows SQLite's cache stays in memory. Else it goes to a temporary file
+    # (in /var/tmp, /tmp or the current folder), and where the service runs with a read-only root filesystem there is
+    # nowhere to write one: the statement fails ("disk I/O error"). Before the schema below, which may build an index
+    # over rows already there.
+    con.execute("PRAGMA temp_store=MEMORY")
     con.execute("PRAGMA journal_mode=WAL")
     con.executescript("""
         CREATE TABLE IF NOT EXISTS ledger_tokens (
@@ -436,6 +441,9 @@ def connect(path=DB_PATH):
             line TEXT NOT NULL,
             PRIMARY KEY (origin, begun, seq)
         );
+        -- The order in which store_group_log keeps the last lines of a record id: read from here, not sorted at
+        -- every upload.
+        CREATE INDEX IF NOT EXISTS group_log_recent ON group_log (origin, received_at, begun, seq);
         CREATE TABLE IF NOT EXISTS api_keys (
             key_hash TEXT PRIMARY KEY,     -- SHA-256 of the key: the key itself is shown once and never stored
             label TEXT NOT NULL,           -- the program the key was made for
