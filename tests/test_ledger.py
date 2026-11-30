@@ -558,6 +558,21 @@ class Endpoint(unittest.TestCase):
             answer = self.raw(upload + length + b"\r\n")
             self.assertTrue(answer.startswith(b"HTTP/1.1 413"), (length[:40], answer[:60]))
 
+    def test_a_database_that_fails_is_answered(self):
+        # Not a connection closed without an answer, which a proxy in front would report as its own 502.
+        self.register()
+        with mock.patch.object(lc, "store_group_log", side_effect=sqlite3.OperationalError("disk I/O error")), \
+                mock.patch.object(ledger_ingest.Handler, "log_message") as log:
+            status, body = self.call("upload", body=(SAVED + GROUP).encode())
+        self.assertEqual((status, json.loads(body)), (500, {"error": "the upload could not be stored in full"}))
+        lines = [call.args[0] % call.args[1:] for call in log.call_args_list]
+        self.assertTrue([line for line in lines if line.startswith("upload not stored in full: disk I/O error (")], lines)
+        con = lc.connect(self.db)
+        self.assertEqual(list(lc.current_records(con)), ["0876cf1e"], "the record went in before the group log")
+        con.close()
+        status, body = self.call("upload", body=(SAVED + GROUP).encode())
+        self.assertEqual((status, json.loads(body)["stored"]), (200, 0), "sent again, it adds only what was missing")
+
     def test_one_upload_per_interval(self):
         self.register()
         ledger_ingest.MIN_INTERVAL = 60
@@ -630,6 +645,15 @@ class OpenSite(unittest.TestCase):
         newer = SAVED.replace('["rev"] = 7', '["rev"] = 8')
         self.assertEqual(json.loads(self.call("upload", body=newer.encode())[1])["stored"], 1)
         self.assertEqual(len(self.labels()), 1)
+
+    def test_a_token_stored_before_a_failure_is_known_as_registered(self):
+        # The token and the record are committed before the group log fails: the next upload is not a first one.
+        with mock.patch.object(ledger_ingest, "TOKEN_CACHE", 3600), mock.patch.object(ledger_ingest, "MAX_SELF_PER_DAY", 1):
+            with mock.patch.object(lc, "store_group_log", side_effect=sqlite3.OperationalError("disk I/O error")), \
+                    mock.patch.object(ledger_ingest.Handler, "log_message"):
+                self.assertEqual(self.call("upload", body=PLAYED.encode())[0], 500)
+            self.assertEqual(self.labels(), [("self-0876cf1e", "0876cf1e", 1)])
+            self.assertEqual(self.call("upload", body=PLAYED.encode())[0], 200, "not counted again as a new member")
 
     def test_the_token_still_ties_a_record_to_who_made_it(self):
         self.assertEqual(self.call("upload", body=PLAYED.encode())[0], 200)

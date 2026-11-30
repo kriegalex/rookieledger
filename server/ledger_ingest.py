@@ -23,7 +23,7 @@ it reads up to MAX_BODY bytes from a stranger, at most MAX_UNKNOWN_PER_MINUTE ti
 MAX_SELF_PER_DAY tokens register per day. It also takes what a stranger's record says at its word, within the bounds
 of the checks: who runs an open site should watch what comes in.
 """
-import argparse, json, os, sys, threading, time, zlib
+import argparse, contextlib, json, os, sqlite3, sys, threading, time, traceback, zlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).absolute().parent))
@@ -184,20 +184,28 @@ class Handler(BaseHTTPRequestHandler):
                 group = lc.group_lines(saved)
         except (lc.LedgerError, zlib.error, UnicodeDecodeError, RecursionError) as error:
             return self.reply(400, {"error": str(error)})
-        con = lc.connect(self.server.db_path)
         try:
-            if not registered:
-                lc.self_register(con, digest, origin, MAX_SELF_PER_DAY)
-            changed = lc.store_upload(con, digest, origin, own)
-            lc.store_group_log(con, origin, group)   # beside the record, never in it: see lc.group_lines
+            # Closed in any case. store_upload commits the token and the record as one, so a refused upload leaves
+            # neither behind; the group log is written after that commit.
+            with contextlib.closing(lc.connect(self.server.db_path)) as con:
+                if not registered:
+                    lc.self_register(con, digest, origin, MAX_SELF_PER_DAY)
+                changed = lc.store_upload(con, digest, origin, own)
+                if not registered:
+                    self.server.tokens.registered(digest)
+                lc.store_group_log(con, origin, group)   # beside the record, never in it: see lc.group_lines
         except lc.LedgerFull as error:
             return self.reply(429, {"error": str(error)})
         except lc.LedgerConflict as error:
             return self.reply(409, {"error": str(error)})
-        finally:
-            con.close()   # what a refused upload wrote is not committed: its token is not registered
-        if not registered:
-            self.server.tokens.registered(digest)
+        except sqlite3.Error as error:
+            # The database failed: a full or broken disk, a lock held too long. Answered, so that the error shows as
+            # the service's own, not as a 502 of the proxy in front. The record may be stored already and the group
+            # log not: the app sends the file again, which adds only what is missing.
+            where = traceback.extract_tb(error.__traceback__)[-1]
+            self.log_message("upload not stored in full: %s (%s:%d, in %s)", error, Path(where.filename).name,
+                             where.lineno, where.name)
+            return self.reply(500, {"error": "the upload could not be stored in full"})
         self.reply(200, {"id": origin, "rev": own["rev"], "stored": changed, "skipped": own.get("skipped", 0)})
 
     def log_request(self, code="-", size="-"):
