@@ -5,7 +5,9 @@
 -- RookieLedgerDB and RookieLedgerGroup in the layout the game gives a saved-variables file, for the server's parser
 -- tests.
 local ADDON_DIR, OUT = arg[1], arg[2]
-local FILES = { "Core.lua", "Record.lua", "Scan.lua", "Group.lua", "Tooltip.lua", "UI.lua" }
+-- The data addon the sync app writes, made from the read API's example (companion/figures_test.go checks it).
+local FIGURES = (arg[0]:match("^(.*)[/\\]") or ".") .. "/fixtures/RookieLedger_Data/Data.lua"
+local FILES = { "Core.lua", "Record.lua", "Scan.lua", "Group.lua", "Figures.lua", "Tooltip.lua", "UI.lua" }
 
 local clock = 0
 local timers = {}
@@ -58,6 +60,17 @@ local function newClient(name)
     env.C_AddOns = { GetAddOnMetadata = function(addon, field)
         return addon == "RookieLedger" and field == "Version" and c.version or nil
     end }
+    -- c.data: the data addon, as a file or as its text; nil when the app wrote none.
+    env.C_AddOns.LoadAddOn = function(addon)
+        c.loadedAddOn = addon
+        if addon ~= "RookieLedger_Data" or not c.data then
+            return false, "MISSING"
+        end
+        local chunk = assert(c.data:match("%.lua$") and loadfile(c.data) or loadstring(c.data))
+        setfenv(chunk, env)
+        chunk()
+        return true
+    end
     env._G = env
     env.UnitGUID = function(unit)
         if unit == "mouseover" then return c.mouseover end
@@ -306,7 +319,8 @@ A.load(nil)
 check("token is 32 hex digits", A.db.token:match("^%x+$") and #A.db.token == 32, A.db.token)
 check("id is 8 hex digits", A.db.id:match("^%x+$") and #A.db.id == 8, A.db.id)
 check("a copy of the repository says it is one", A.ns.version == "dev" and A.printed[1]:find("dev chargé. /ledger", 1, true), A.printed[1])
-check("first login explains the token", #A.printed == 3 and A.printed[3]:find("/ledger token", 1, true))
+check("first login without the app's figures asks for the app and explains the token", #A.printed == 3
+    and A.printed[3]:find("l'application compagnon", 1, true) and A.printed[3]:find("/ledger token", 1, true), A.printed[3])
 
 A.window = 333
 A.fire("TRADE_SKILL_SHOW")
@@ -700,7 +714,8 @@ A.load(A.db)
 check("leftovers of guild sync are removed", A.db.peers == nil and A.db.sync == nil and A.db.own.lr == nil
     and A.db.own.lr0 == nil and A.db.own.hold == nil and A.db.own.c[7421][3] == seenUpTo)
 A.ns.Command("")
-check("/ledger counts everything", A.printed[#A.printed]:find("5 filons et plantes récoltés, 14 cadavres fouillés", 1, true), A.printed[#A.printed])
+check("/ledger counts everything", A.printed[#A.printed - 1]:find("5 filons et plantes récoltés, 14 cadavres fouillés", 1, true),
+    A.printed[#A.printed - 1])
 
 -- The window, the minimap button and the options page ----------------------------
 
@@ -949,6 +964,73 @@ cycle.scripts.OnClick(cycle)
 check("and a click goes to the next one", A.ns.Tooltip.From() == 2 and cycle.text == "|cff1eff00Inhabituel|r", cycle.text)
 A.ns.Tooltip.SetFrom(0)
 A.nodropdown = nil
+A.mouseover = nil
+
+-- All players' figures -----------------------------------------------------------
+-- The sync app writes them into RookieLedger_Data, which the addon loads at login: the tooltip then shows them, and
+-- the account's own part. They never enter the saved data, which is uploaded.
+
+A.ns.Command("")
+check("without the app's figures, /ledger says where they come from", A.ns.Figures.Held() == nil
+    and A.printed[#A.printed]:find("RookieLedger Sync", 1, true), A.printed[#A.printed])
+A.data = FIGURES
+A.load(A.db)
+check("they are loaded at login, and the global they came in is emptied", A.loadedAddOn == "RookieLedger_Data"
+    and A.env.RookieLedgerData == nil and A.ns.Figures.Held() == 2)
+local N = newClient("N")
+N.data = FIGURES
+N.load(nil)
+check("a first login with the figures does not ask for the app that brought them, and still says where the token is",
+    #N.printed == 3 and N.printed[3]:find("si un site demande votre jeton : /ledger token", 1, true)
+    and not N.printed[3]:find("compagnon", 1, true), N.printed[3])
+tipLines = tipOf(1674)
+check("a monster the account never looted shows all players' figures, headed by their corpses",
+    tipLines[2] == "|cffe6b422RookieLedger|r = |cff8a8a8a10×|r"
+    and tipLines[3] == "  |cffffffffÉtoffe de lin|r = 50 %|cff8a8a8a x1.4|r"
+    and tipLines[4] == "  |cff8a8a8aobjet 4604|r = 10 %"
+    and tipLines[5] == "  |cff8a8a8aobjet 2834|r|cff8a8a8a (quête)|r = 5/7"
+    and tipLines[6] == "  Pièces = 8 cuivre" and #tipLines == 6, table.concat(tipLines, " | "))
+for i = 1, 2 do
+    A.lootSource = corpse(1674, ("00000040%02d"):format(i))
+    lootWindow({ { 2589, 1 } })
+end
+A.lootSource = nil
+tipLines = tipOf(1674)
+check("with the account's own part beside them", tipLines[2] == "|cffe6b422RookieLedger|r = |cff8a8a8a10× · vous 2×|r"
+    and tipLines[3] == "  |cffffffffÉtoffe de lin|r = 50 %|cff8a8a8a x1.4|r", table.concat(tipLines, " | "))
+check("the record holds only the account's own corpses", A.db.own.m[1674].n == 2 and A.db.own.m[1548] == nil
+    and A.db.creatures == nil and A.env.RookieLedgerLocal.creatures == nil)
+check("a monster they do not hold shows the account's own figures, said to be its own",
+    tipOf(299)[2] == "|cffe6b422RookieLedger|r = |cff8a8a8avous 4×|r", tipOf(299)[2])
+local held = "Chiffres de tous les joueurs : 2 monstres, d'après les envois jusqu'au " .. os.date("%d/%m/%Y", 1795125600) .. "."
+local said = false
+for _, text in ipairs(A.texts) do
+    said = said or text.text == held
+end
+check("the options page says what figures the tooltip has", said)
+A.ns.Command("")
+check("and /ledger too", A.printed[#A.printed]:find(held:sub(2), 1, true), A.printed[#A.printed])
+check("switched to the account's own, the tooltip shows them as before", not A.ns.Tooltip.ToggleMine()
+    and tipOf(1674)[2] == "|cffe6b422RookieLedger|r = |cff8a8a8afouillé 2×|r"
+    and tipOf(1674)[3] == "  |cffffffffÉtoffe de lin|r = 2/2" and A.env.RookieLedgerLocal.tooltip.mine == true,
+    table.concat(tipOf(1674), " | "))
+A.load(A.db)
+check("which is kept over a reload, and switched back", tipOf(1674)[2]:find("fouillé 2×", 1, true)
+    and A.ns.Tooltip.ToggleMine() and tipOf(1674)[2]:find("10× · vous 2×", 1, true))
+A.data = 'RookieLedgerData = { format = 1, updated = 0, creatures = { [777] = "2000,0|2589:6|", [778] = "20000,0|2589:9|",'
+    .. ' [779] = "10,0|2589:3:25|", [780] = "abc", [781] = "10,0|2589:x|" } }'
+A.load(A.db)
+check("a rare drop reads with a decimal, a rarer one as under 0.1 %", tipOf(777)[3] == "  |cffffffffÉtoffe de lin|r = 0,3 %"
+    and tipOf(778)[3] == "  |cffffffffÉtoffe de lin|r = <0,1 %", tipOf(777)[3] .. " | " .. tostring(tipOf(778)[3]))
+check("an item held several at a time says how many", tipOf(779)[3] == "  |cffffffffÉtoffe de lin|r = 30 %|cff8a8a8a x2.5|r",
+    tipOf(779)[3])
+check("a string that is not what the app writes is no figures", #tipOf(780) == 0 and #tipOf(781) == 0)
+A.data = 'RookieLedgerData = { format = 2, updated = 0, creatures = { [1674] = "10,8||" } }'
+A.load(A.db)
+check("figures of a newer format are left alone, and the tooltip is the account's own",
+    A.ns.Figures.Held() == nil and tipOf(1674)[2]:find("fouillé 2×", 1, true))
+A.data = nil
+A.load(A.db)
 A.mouseover = nil
 
 -- Loot in a group --------------------------------------------------------------

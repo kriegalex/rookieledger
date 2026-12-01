@@ -1,13 +1,17 @@
--- Tooltip.lua: what a kind of monster gave you so far, under its tooltip.
+-- Tooltip.lua: what a kind of monster gives, under its tooltip.
 --
---   RookieLedger                   looted 12x
+--   RookieLedger           1240x · you 12x
 --     Linen Cloth                    58% x1.4
 --     Darkhound Blood (quest)           3/7
 --     Coin                          15 copper
 --
--- The figures are this account's own record, the only one the addon has: it receives nothing from the site.
--- Under MIN_CORPSES corpses a rate is told as "3 of 7", not as a percentage that so few corpses cannot carry.
--- ns.here.tooltip (per character) holds the two settings: off, and from, the lowest item quality shown.
+-- The figures are all players', when the RookieLedger Sync app brought them (see Figures.lua): the heading gives the
+-- corpses they are made of, then this account's own part. A kind of monster they do not hold yet shows this
+-- account's own record, headed "you 12x"; without them, or with the setting "mine", every tooltip does, headed
+-- "looted 12x". Under MIN_CORPSES corpses a rate is told as "3 of 7", not as a percentage that so few corpses cannot
+-- carry; under 1 % it has a decimal, so that a rare drop does not read 0 %.
+-- ns.here.tooltip (per character) holds the settings: off, from (the lowest item quality shown) and mine (this
+-- account's own figures only).
 local _, ns = ...
 
 local Tooltip = {}
@@ -23,10 +27,14 @@ local ItemInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
 
 -- k of n as a percentage, or as "k/n" while n is too small for one.
 local function Rate(k, n)
-    if n >= MIN_CORPSES then
+    if n < MIN_CORPSES then
+        return k .. "/" .. n
+    end
+    local tenths = math.floor(1000 * k / n + 0.5)
+    if tenths >= 10 or k == 0 then
         return L.percent:format(math.floor(100 * k / n + 0.5))
     end
-    return k .. "/" .. n
+    return tenths > 0 and L.percentTenths:format(tenths) or L.percentUnder
 end
 
 -- The item's name in the colour of its quality, and that quality; "item 2589" and nil while the client has neither.
@@ -54,34 +62,64 @@ function Tooltip.QualityName(quality)
     return (colour and colour.hex or "") .. name .. (colour and "|r" or "")
 end
 
--- What the tooltip of that kind of creature says: { { left, right }, ... }, the heading first. Nil when the record
--- holds nothing of it, or the tooltip is switched off.
+-- This account's own figures of a kind of monster, in the shape of Figures.Of; nil when the record holds nothing of it.
+local function Own(creature)
+    local own = ns.db.own
+    local entry = ns.Record.Looted(own, creature)
+    local quests, prefix = {}, creature .. ":"
+    for key, q in pairs(own.q) do
+        if type(key) == "string" and key:sub(1, #prefix) == prefix and type(q) == "table" then
+            quests[#quests + 1] = { tonumber(key:sub(#prefix + 1)) or 0, tonumber(q.n) or 0, tonumber(q.k) or 0 }
+        end
+    end
+    if not entry and #quests == 0 then
+        return nil
+    end
+    local items = {}
+    for item, pair in pairs(entry and entry.i or {}) do
+        items[#items + 1] = { item, pair[2], pair[1] / pair[2] }
+    end
+    local coin = 0   -- a kind of monster that never held coin gets no such line
+    if entry and entry.cn > 0 and entry.c > 0 then
+        coin = math.floor(entry.c / entry.cn + 0.5)
+    end
+    return { n = entry and entry.n or 0, coin = coin, items = items, quests = quests }
+end
+
+-- What the tooltip of that kind of creature says: { { left, right }, ... }, the heading first. Nil when neither all
+-- players' figures nor the record hold anything of it, or the tooltip is switched off.
 function Tooltip.Lines(creature)
     local settings = ns.here.tooltip
     if settings.off then
         return nil
     end
-    local own = ns.db.own
-    local entry = ns.Record.Looted(own, creature)
-    local quest, prefix = {}, creature .. ":"
-    for key, q in pairs(own.q) do
-        if type(key) == "string" and key:sub(1, #prefix) == prefix and type(q) == "table" then
-            quest[#quest + 1] = { tonumber(key:sub(#prefix + 1)) or 0, q }
-        end
-    end
-    if not entry and #quest == 0 then
+    local mine = Own(creature)
+    local held = not settings.mine and ns.Figures and ns.Figures.Held()
+    local all = held and ns.Figures.Of(creature)
+    local shown, heading = all or mine, nil
+    if not shown then
         return nil
     end
-    local n = entry and entry.n or 0
-    local lines = { { GOLD .. "RookieLedger|r", GREY .. L.tipLooted:format(n) .. "|r" } }
+    if all and mine and mine.n > 0 then
+        heading = L.tipBoth:format(all.n, mine.n)
+    elseif all then
+        heading = L.tipAllOf:format(all.n)
+    elseif held then   -- all players' figures are there, but not of this kind yet: the account's own, said so
+        heading = L.tipYou:format(mine.n)
+    else
+        heading = L.tipLooted:format(mine.n)
+    end
+    local n = shown.n
+    local lines = { { GOLD .. "RookieLedger|r", GREY .. heading .. "|r" } }
 
     -- The items, the most frequent first; those under the quality asked for are left out.
     local from = type(settings.from) == "number" and settings.from or 0
     local rows = {}
-    for item, pair in pairs(entry and entry.i or {}) do
+    for _, row in ipairs(shown.items) do
+        local item = row[1]
         local label, quality = ItemLabel(item)
         if not quality or quality >= from then
-            rows[#rows + 1] = { item = item, label = label, quantity = pair[1], times = pair[2] }
+            rows[#rows + 1] = { item = item, label = label, times = row[2], each = row[3] }
         end
     end
     table.sort(rows, function(a, b)
@@ -93,9 +131,8 @@ function Tooltip.Lines(creature)
     for i = 1, math.min(#rows, MAX_LINES) do
         local row = rows[i]
         local right = Rate(row.times, n)
-        local each = row.quantity / row.times
-        if each >= 1.05 then
-            right = right .. GREY .. (" x%.1f"):format(each) .. "|r"
+        if row.each >= 1.05 then
+            right = right .. GREY .. (" x%.1f"):format(row.each) .. "|r"
         end
         lines[#lines + 1] = { "  " .. row.label, right }
     end
@@ -104,15 +141,19 @@ function Tooltip.Lines(creature)
     end
 
     -- Quest items have their own count: the corpses looted while the quest wanted them.
-    table.sort(quest, function(a, b) return a[1] < b[1] end)
-    for _, q in ipairs(quest) do
-        local chances, drops = tonumber(q[2].n) or 0, tonumber(q[2].k) or 0
+    local quests = {}
+    for i, q in ipairs(shown.quests) do
+        quests[i] = q
+    end
+    table.sort(quests, function(a, b) return a[1] < b[1] end)
+    for _, q in ipairs(quests) do
+        local chances, drops = q[2], q[3]
         lines[#lines + 1] = { "  " .. ItemLabel(q[1]) .. GREY .. " (" .. L.tipQuest .. ")|r",
             chances > 0 and Rate(drops, chances) or GREY .. "?|r" }
     end
 
-    if entry and entry.cn > 0 and entry.c > 0 then   -- a kind of monster that never held coin gets no such line
-        lines[#lines + 1] = { "  " .. L.tipCoin, CoinText(math.floor(entry.c / entry.cn + 0.5)) }
+    if shown.coin > 0 then
+        lines[#lines + 1] = { "  " .. L.tipCoin, CoinText(shown.coin) }
     end
     return lines
 end
@@ -179,6 +220,13 @@ function Tooltip.Toggle()
     settings.off = not settings.off or nil
     ns.Print(settings.off and L.tooltipOff or L.tooltipOn)
     return not settings.off
+end
+
+-- Switches between all players' figures and this account's own; true when all players' are used.
+function Tooltip.ToggleMine()
+    local settings = ns.here.tooltip
+    settings.mine = not settings.mine or nil
+    return not settings.mine
 end
 
 -- Shows items from that quality up: 0 for all of them.
