@@ -62,6 +62,14 @@ var texts = map[string][2]string{ // English, French
 	"needhttps":       {"An https:// address is needed, such as https://example.org.", "Il faut une adresse https://, comme https://example.org."},
 	"notrenewed":      {"RookieLedger Sync is already running and did not stop, so the setting given was not saved. Quit it from its icon's menu, then do this again.", "RookieLedger Sync est déjà lancé et ne s'est pas arrêté : le réglage indiqué n'a pas été enregistré. Le quitter depuis le menu de son icône, puis recommencer."},
 	"notrenewedunit":  {"RookieLedger Sync is already running, so the setting given was not saved. Stop it (systemctl --user stop rookieledger-sync), do this again, then start it again.", "RookieLedger Sync est déjà lancé : le réglage indiqué n'a pas été enregistré. L'arrêter (systemctl --user stop rookieledger-sync), recommencer, puis le relancer."},
+	"figures":         {"Players' figures", "Chiffres des joueurs"},
+	"monsters":        {"%d monsters", "%d monstres"},
+	"figuresnone":     {"not given by this site", "absents de ce site"},
+	"dfigures":        {"Players' figures: %d monsters, from the uploads up to %s, written to the game as the RookieLedger_Data addon. The game shows them from the next login or /reload.", "Chiffres des joueurs : %d monstres, d'après les envois jusqu'au %s, écrits dans le jeu comme add-on RookieLedger_Data. Le jeu les affiche dès la prochaine connexion ou le prochain /reload."},
+	"dfiguresnone":    {"This site gives no figures of other players: its server is older than this app, or its read API asks for a key.", "Ce site ne donne pas les chiffres des autres joueurs : son serveur est plus ancien que cette application, ou son API de lecture demande une clé."},
+	"sfigures":        {"Players' figures: %d monsters, from the uploads up to %s.\n", "Chiffres des joueurs : %d monstres, d'après les envois jusqu'au %s.\n"},
+	"sfiguresoff":     {"Players' figures: off.\n", "Chiffres des joueurs : désactivés.\n"},
+	"badfigures":      {"--figures %q was not taken: on or off.", "--figures %q n'a pas été pris : on ou off."},
 	"noautostart":     {"RookieLedger Sync runs now, but could not be set to start with the session: ", "RookieLedger Sync fonctionne, mais le démarrage automatique n'a pas pu être installé : "},
 }
 

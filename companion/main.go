@@ -12,6 +12,8 @@
 //	                  window's button asks for it)
 //	  --url URL       the upload address (remembered; "default" goes back to the RookieLedger site; on Windows the
 //	                  window's advanced settings hold it too). Read as the window reads it: see siteAddress
+//	  --figures on|off  whether other players' figures are written for the addon's monster tooltip (remembered; on
+//	                  unless switched off; on Windows the window's switch does the same). See figures.go
 //	  --background    Windows: start without opening the window (how the session starts it)
 //
 // On Windows the window holds the settings: whether the program starts with the session (it does unless switched
@@ -86,6 +88,10 @@ type state struct {
 	// How often the saved files are looked at, in minutes: one of pollChoices, chosen in the Windows window. Zero, or
 	// anything else, is the default.
 	PollMinutes int `json:"poll_minutes,omitempty"`
+	// Other players' figures, written for the addon (figures.go): whether they were switched off (--figures, or the
+	// window's switch), and what was last written.
+	NoFigures bool      `json:"no_figures,omitempty"`
+	Loot      lootState `json:"loot,omitzero"`
 
 	mu sync.Mutex // the window changes the settings while the watching loop notes what it uploaded
 }
@@ -158,6 +164,18 @@ func (st *state) debug() bool {
 	return st.Debug
 }
 
+func (st *state) figuresOn() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return !st.NoFigures
+}
+
+func (st *state) lootKept() lootState {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.Loot
+}
+
 // uploadURL is where this installation uploads: the address given with --url or in the window, else the
 // RookieLedger site.
 func (st *state) uploadURL() string {
@@ -189,7 +207,7 @@ func (st *state) setURL(given string) bool {
 	if given == st.URL {
 		return false
 	}
-	st.URL, st.Files, st.LastSync = given, map[string]fileState{}, time.Time{}
+	st.URL, st.Files, st.LastSync, st.Loot = given, map[string]fileState{}, time.Time{}, lootState{}
 	return true
 }
 
@@ -261,6 +279,11 @@ type view struct {
 	Wrong    bool      // the address answers, but not as a RookieLedger site: mistyped, or another server's
 	Waiting  bool      // the site does not accept a token yet
 	Game     string    // what was found of the game on this computer, a line per thing (see gameDetails)
+	// Other players' figures (figures.go): the kinds of monster in those written to the game, the site's last upload
+	// they hold, and why there are none: "off", "figuresnone" (the site gives none), or "".
+	Figures     int
+	FiguresAt   time.Time
+	FiguresNote string
 }
 
 type syncer struct {
@@ -282,6 +305,14 @@ type syncer struct {
 	mu         sync.Mutex    // guards shown and next
 	shown      view
 	next       *string // the address the window gave, for the watching loop to take before its next pass
+
+	// Other players' figures (figures.go), which only the watching loop touches.
+	figuresPath string             // where the data file is kept between two runs; empty: it is not
+	loot        figures            // the data file to write, as last made; its lua is nil before
+	lootNext    time.Time          // when the site is asked for figures again; zero: at the next pass
+	restored    bool               // the kept data file was looked for
+	written     map[string]written // what was written to the game's folders, or found there the same
+	failed      map[string]string  // the last error writing to each AddOns folder, said once
 }
 
 func (s *syncer) view() view {
@@ -348,9 +379,12 @@ func (s *syncer) follow() {
 		return
 	}
 	s.url, s.tokens = s.st.uploadURL(), map[string]*tokenStatus{}
+	// The new site's figures, when it gives any, replace the old one's in the game.
+	s.loot, s.lootNext, s.restored = figures{}, time.Time{}, true
 	s.save()
 	s.show(func(v *view) {
 		v.LastSync, v.Checked, v.Up, v.Problem, v.Wrong, v.Waiting = time.Time{}, time.Time{}, false, "", false, false
+		v.Figures, v.FiguresAt = 0, time.Time{}
 	})
 	log.Printf("uploading to %s from now on", s.url)
 }
@@ -634,6 +668,9 @@ func (s *syncer) details() string {
 	if v.Game != "" {
 		lines = append(lines, v.Game)
 	}
+	if figures := figuresDetails(v); figures != "" {
+		lines = append(lines, figures)
+	}
 	return strings.Join(lines, "\n")
 }
 
@@ -762,6 +799,10 @@ func (s *syncer) syncFile(path string) {
 		})
 		s.save()
 		s.show(func(v *view) { v.LastSync = s.st.LastSync })
+		// The figures that hold this file: the next pass asks for them, once the site has counted it.
+		if soon := s.now().Add(lootSoon); soon.Before(s.lootNext) {
+			s.lootNext = soon
+		}
 	case code == http.StatusUnauthorized:
 		s.tokens[token] = &tokenStatus{checked: s.now()}
 		s.show(func(v *view) { v.Waiting = true })
@@ -783,6 +824,7 @@ func (s *syncer) pass(roots []string) int {
 	for _, f := range files {
 		s.syncFile(f)
 	}
+	s.keepFigures(roots)
 	var candidates []string
 	if len(roots) == 0 {
 		// The places that could hold the game are searched for as rarely as the game itself (rootFinder).
@@ -869,6 +911,12 @@ func describe(st *state) string {
 			fmt.Fprintf(&b, text("refused"), note)
 		}
 	}
+	switch kept := st.lootKept(); {
+	case !st.figuresOn():
+		b.WriteString(text("sfiguresoff"))
+	case kept.Monsters > 0:
+		fmt.Fprintf(&b, text("sfigures"), kept.Monsters, kept.Updated.Local().Format(text("date")))
+	}
 	b.WriteString(text("give"))
 	return b.String()
 }
@@ -881,6 +929,7 @@ func main() {
 	uninstall := flag.Bool("uninstall", false, "remove the autostart")
 	status := flag.Bool("status", false, "print the files found and their tokens")
 	background := flag.Bool("background", false, "Windows: start without opening the window")
+	figuresFlag := flag.String("figures", "", "other players' figures for the addon: on or off (remembered)")
 	flag.Parse()
 	// Read as the window's field reads it, before anything else: refused, it must not make a running copy quit.
 	address, err := siteAddress(*url)
@@ -888,13 +937,17 @@ func main() {
 		notify(fmt.Sprintf(text("badurl"), *url))
 		os.Exit(2)
 	}
+	if *figuresFlag != "" && *figuresFlag != "on" && *figuresFlag != "off" {
+		notify(fmt.Sprintf(text("badfigures"), *figuresFlag))
+		os.Exit(2)
+	}
 
 	dir := configDir()
 	_ = os.MkdirAll(dir, 0o700)
 	statePath := filepath.Join(dir, "state.json")
 	st := loadState(statePath)
-	renewed := *wowDir != "" || *url != ""
-	// take writes down the settings given (--wow-dir, --url). The program that goes on watching takes them once it is
+	renewed := *wowDir != "" || *url != "" || *figuresFlag != ""
+	// take writes down the settings given (--wow-dir, --url, --figures). The program that goes on watching takes them once it is
 	// the one copy that runs (settle): taken before, the copy that ran until then could write its state over them.
 	take := func(st *state) {
 		if *wowDir != "" {
@@ -903,6 +956,9 @@ func main() {
 		}
 		if *url != "" {
 			st.setURL(address) // "" for the RookieLedger site
+		}
+		if *figuresFlag != "" {
+			st.change(func() { st.NoFigures = *figuresFlag == "off" })
 		}
 		if renewed {
 			saveState(statePath, st)
@@ -916,7 +972,11 @@ func main() {
 		notify(strings.TrimRight(describe(st), "\n"))
 		return
 	}
+	figuresPath := filepath.Join(dir, "figures.lua")
 	if *uninstall {
+		// The figures written to the game would stay as they are, out of date, with nothing to replace them.
+		removeFigures(roots(st))
+		_ = os.Remove(figuresPath)
 		if err := removeAutostart(); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
@@ -959,7 +1019,8 @@ func main() {
 	client := &http.Client{Timeout: 30 * time.Second, CheckRedirect: checkRedirect}
 	s := &syncer{url: st.uploadURL(), client: client, st: st,
 		save: func() { saveState(statePath, st) }, tokens: map[string]*tokenStatus{}, now: time.Now,
-		shown: view{LastSync: st.LastSync, Files: -1}, logPath: logPath, wake: make(chan struct{}, 1)}
+		shown: view{LastSync: st.LastSync, Files: -1}, logPath: logPath, wake: make(chan struct{}, 1),
+		figuresPath: figuresPath}
 	log.Printf("rookieledger-sync %s, uploading to %s", version, s.url)
 	finder := &rootFinder{now: time.Now,
 		find: func() []string {

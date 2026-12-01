@@ -13,12 +13,13 @@ import (
 )
 
 // The program shows an icon in the notification area and a small window: whether the site answers, when a file was
-// last accepted, whether the addon's data was found, how often the saved files are looked at (a drop-down list) and
-// whether the program starts with the session (a switch). A button in it asks for the game's folder, with Windows'
-// own folder dialog, for when the program does not find it by itself; another opens the advanced settings below:
-// the upload address, the debug setting (the window then says why the site or the game's data is not found) and
-// where the log is. The window opens when a person starts the program and stays closed when the session does
-// (--background). Its close button hides it, and the icon's menu shows it again or quits.
+// last accepted, whether the addon's data was found, the other players' figures written for the addon (with a switch),
+// how often the saved files are looked at (a drop-down list) and whether the program starts with the session (a
+// switch). A button in it asks for the game's folder, with Windows' own folder dialog, for when the program does not
+// find it by itself; another opens the advanced settings below: the upload address, the debug setting (the window
+// then says why the site or the game's data is not found) and where the log is. The window opens when a person
+// starts the program and stays closed when the session does (--background). Its close button hides it, and the icon's
+// menu shows it again or quits.
 //
 // The window is drawn by hand, in the manner of Windows 11: the system's font, rounded cards on the settings
 // pages' grey, light or dark as the person chose for apps, and at the scale of the screen it is on. Shapes go
@@ -79,13 +80,15 @@ const (
 	// The window's inside, in the pixels of a screen at 100 %.
 	clientWide             = 420
 	margin                 = 24
-	cardTop, rowHigh, rows = 86, 40, 5
+	cardTop, rowHigh, rows = 86, 40, 6
 	column                 = 184         // where the values start
 	inside                 = margin + 16 // the card's own margin
-	// The fourth row's value is a drop-down list: how often the saved files are looked at. The fifth's is a switch
-	// (On or Off written before it), or, for the Store package, a button that opens Windows' own.
-	listTop, listHigh, listWide = cardTop + 3*rowHigh + 5, rowHigh - 10, clientWide - inside - column
-	startTop, startWide         = cardTop + 4*rowHigh, 172
+	// The fourth row says what was written of the other players' figures, with a switch at its end. The fifth's value
+	// is a drop-down list: how often the saved files are looked at. The sixth's is a switch (On or Off written before
+	// it), or, for the Store package, a button that opens Windows' own.
+	figuresTop                  = cardTop + 3*rowHigh
+	listTop, listHigh, listWide = cardTop + 4*rowHigh + 5, rowHigh - 10, clientWide - inside - column
+	startTop, startWide         = cardTop + 5*rowHigh, 172
 	switchWide, switchHigh      = 40, 20
 	stateWide                   = 80
 	switchLeft                  = clientWide - inside - switchWide
@@ -105,7 +108,7 @@ const (
 	fieldWide           = saveLeft - 8 - fieldLeft
 	maxDetails          = 196
 	// What the pointer is on.
-	onFolder, onList, onStart, onMore, onField, onSave, onDebug = 1, 2, 3, 4, 5, 6, 7
+	onFolder, onList, onStart, onMore, onField, onSave, onDebug, onFigures = 1, 2, 3, 4, 5, 6, 7, 8
 )
 
 // colours of the window, each as 0xRRGGBB.
@@ -656,6 +659,7 @@ func (w *window) shapes(dc uintptr, dot uint32) {
 	arrow(tip, w.advanced)
 	plain(onList, column, listTop, listWide, listHigh)
 	arrow(point{w.px(column + listWide - 18), w.px(listTop+listHigh/2) + w.px(2)}, false)
+	toggle(w.s.st.figuresOn(), figuresTop)
 	if w.store {
 		plain(onStart, clientWide-inside-startWide, startTop+5, startWide, listHigh)
 	} else {
@@ -759,16 +763,18 @@ func (w *window) paint() {
 		data = fmt.Sprintf(text("accounts"), v.Files)
 	}
 	for i, row := range [rows - 1][2]string{{text("server"), state}, {text("lastsync"), last}, {text("gamedata"), data},
-		{text("checkevery"), pollLabel(w.s.st.pollMinutes())}} {
+		{text("figures"), figuresLine(v)}, {text("checkevery"), pollLabel(w.s.st.pollMinutes())}} {
 		top := int32(cardTop + i*rowHigh)
 		if i > 0 {
 			rule(top)
 		}
 		value, wide := int32(column), int32(clientWide-inside-column)
-		switch i {
-		case 0:
+		switch top {
+		case cardTop:
 			value, wide = value+18, wide-18 // after the dot
-		case rows - 2:
+		case figuresTop:
+			wide = switchLeft - 10 - column // before the switch
+		case listTop - 5:
 			value, wide = value+12, wide-12-30 // inside the list, before its arrow
 		}
 		write(row[0], w.font, w.colours.dim, inside, top, column-inside-8, rowHigh, middle)
@@ -839,6 +845,8 @@ func (w *window) under(lParam uintptr) int {
 	case w.store && within(clientWide-inside-startWide, startTop+5, startWide, listHigh),
 		!w.store && within(stateLeft, startTop, clientWide-inside-stateLeft, rowHigh):
 		return onStart
+	case within(switchLeft-8, figuresTop, clientWide-inside-switchLeft+8, rowHigh): // the switch alone: the row's value is a text
+		return onFigures
 	case !w.advanced:
 		return 0
 	case within(fieldLeft, moreTop+5, fieldWide, rowHigh-10):
@@ -1033,6 +1041,16 @@ func (w *window) setAutostart() {
 	call(user32, "InvalidateRect", w.hwnd, 0, 0)
 }
 
+// setFigures is the switch of the figures' row: the watching loop writes them to the game, or takes them out, in a
+// pass that comes at once.
+func (w *window) setFigures() {
+	st := w.s.st
+	st.change(func() { st.NoFigures = !st.NoFigures })
+	w.s.save()
+	w.s.look(false)
+	call(user32, "InvalidateRect", w.hwnd, 0, 0)
+}
+
 // setDebug is the switch of the advanced settings: the window grows by the details, or gives them up, and the log
 // holds them or not.
 func (w *window) setDebug() {
@@ -1191,6 +1209,8 @@ func windowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 			w.saveAddress()
 		case onDebug:
 			w.setDebug()
+		case onFigures:
+			w.setFigures()
 		}
 	case wmCursor:
 		if w.hover == 0 || lParam&0xffff != 1 { // HTCLIENT: the pointer is inside the window, not on its frame
