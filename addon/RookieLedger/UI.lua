@@ -18,6 +18,7 @@ local window, cells, messages   -- the window, its { [kind] = { session, total }
 local dbicon, minimapCheck
 local optionsCategory, optionsPanel   -- the options page as the game knows it: one or the other, by client
 local tooltipCheck, showFrom   -- the options page's tooltip switch, and what sets its quality control to the setting
+local figuresCheck   -- and its switch between all players' figures and the account's own
 
 -- Runs f. An error stops f alone; a copy of the repository says what it was.
 local function Guard(f, ...)
@@ -176,6 +177,9 @@ function UI.Refresh()
     if window and window:IsShown() then
         Guard(Fill)
     end
+    if figuresCheck then
+        figuresCheck:SetChecked(not ns.here.tooltip.mine)
+    end
     if tooltipCheck then
         tooltipCheck:SetChecked(not ns.here.tooltip.off)
     end
@@ -289,8 +293,27 @@ end
 
 -- The page in the game's AddOns options ------------------------------------------------
 
--- The tooltip's two settings, under `above`: a switch, and the quality from which items are shown. The game's own
--- drop-down where the client has it, else a button that goes from one quality to the next.
+-- Under the quality, the switch between all players' figures and the account's own, and a line on the figures held.
+local function FiguresOptions(panel, above)
+    local check = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
+    check:SetPoint("TOPLEFT", above, "BOTTOMLEFT", -6, -16)
+    check:SetChecked(not ns.here.tooltip.mine)
+    check:SetScript("OnClick", function()
+        check:SetChecked(ns.Tooltip.ToggleMine())
+    end)
+    local label = Text(panel, "GameFontHighlight")
+    label:SetPoint("LEFT", check, "RIGHT", 4, 0)
+    label:SetText(L.optFigures)
+    local state = Text(panel, "GameFontHighlightSmall")
+    state:SetPoint("TOPLEFT", check, "BOTTOMLEFT", 30, 0)
+    state:SetPoint("RIGHT", panel, "RIGHT", -16, 0)
+    local text = ns.Figures.Describe()
+    state:SetText(text:sub(1, 1):upper() .. text:sub(2))
+    figuresCheck = check
+end
+
+-- The tooltip's settings, under `above`: a switch, the quality from which items are shown (the game's own drop-down
+-- where the client has it, else a button that goes from one quality to the next), and the figures it uses.
 local function TooltipOptions(panel, above)
     local Tip = ns.Tooltip
     local check = CreateFrame("CheckButton", nil, panel, "UICheckButtonTemplate")
@@ -308,6 +331,7 @@ local function TooltipOptions(panel, above)
     local from = Text(panel, "GameFontHighlight")
     from:SetPoint("TOPLEFT", check, "BOTTOMLEFT", 6, -14)
     from:SetText(L.optFrom)
+    Guard(FiguresOptions, panel, from)
 
     local ok, dropdown = pcall(CreateFrame, "DropdownButton", nil, panel, "WowStyle1DropdownTemplate")
     if ok and dropdown and dropdown.SetupMenu then

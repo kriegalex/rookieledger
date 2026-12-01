@@ -15,7 +15,8 @@
 --   log     the last things recorded, as the window shows them: { time, kind, text } each.
 --   minimap where the minimap button sits and whether it is hidden (the table LibDBIcon keeps).
 --   window  where the window was left.
---   tooltip the settings of the monster tooltip: off, and from, the lowest item quality it shows.
+--   tooltip the settings of the monster tooltip: off, from (the lowest item quality it shows) and mine (this
+--           account's own figures only, not all players').
 -- The addon sends nothing, in game or out of it: the game writes these tables to files at logout.
 local ADDON, ns = ...
 
@@ -53,6 +54,7 @@ local TEXTS = {
         announce = "%s loaded. /ledger for details.",
         loaded = "recording recipe colours, skill-ups, disenchants, gathering and monster loot. /ledger for details.",
         first = "to add your data to the RookieLedger site, install the companion app (see the addon's page). If a site asks for your token: /ledger token",
+        firstApp = "if a site asks for your token: /ledger token",
         status = "%d recipes observed, %d crafts, %d disenchants, %d veins and herbs gathered, %d corpses looted.",
         token = "Your token (Ctrl+C to copy). It is the key to your record: give it only to the keeper of a site that asks for it:",
         tokenChat = "token: %s",
@@ -70,14 +72,20 @@ local TEXTS = {
         recipe = "recipe %d", copper = "%d copper", nothing = "nothing", colon = ": ",
         questItems = "%s (quest item)",
         tipLooted = "looted %dx", tipQuest = "quest", tipCoin = "Coin", tipMore = "+%d more", tipAll = "All", percent = "%d%%",
-        tooltipOn = "monster tooltips show what you looted from them.", tooltipOff = "monster tooltips no longer show loot. /ledger tooltip brings it back.",
-        optTooltip = "Show what a monster gave you in its tooltip", optFrom = "Show items from:",
+        tipBoth = "%dx · you %dx", tipAllOf = "%dx", tipYou = "you %dx", percentTenths = "0.%d%%", percentUnder = "<0.1%",
+        tooltipOn = "monster tooltips show what they give.", tooltipOff = "monster tooltips no longer show loot. /ledger tooltip brings it back.",
+        optTooltip = "Show what a monster gives in its tooltip", optFrom = "Show items from:",
+        optFigures = "Use all players' figures (the RookieLedger Sync app brings them)",
+        figuresHeld = "all players' figures: %d monsters, from the uploads up to %s.",
+        figuresNone = "no figures of other players: the RookieLedger Sync app brings them, and the game reads them at login or /reload.",
+        dateFormat = "%d %b %Y",
         quality1 = "Common", quality2 = "Uncommon", quality3 = "Rare", quality4 = "Epic",
     },
     frFR = {
         announce = "%s chargé. /ledger pour le détail.",
         loaded = "note la couleur des recettes, les points de compétence, les désenchantements, la récolte et le butin des monstres. /ledger pour le détail.",
         first = "pour ajouter vos données au site RookieLedger, installer l'application compagnon (voir la page de l'add-on). Si un site demande votre jeton : /ledger token",
+        firstApp = "si un site demande votre jeton : /ledger token",
         status = "%d recettes observées, %d fabrications, %d désenchantements, %d filons et plantes récoltés, %d cadavres fouillés.",
         token = "Votre jeton (Ctrl+C pour copier). C'est la clé de votre registre : à ne donner qu'au responsable d'un site qui le demande :",
         tokenChat = "jeton : %s",
@@ -95,8 +103,13 @@ local TEXTS = {
         recipe = "recette %d", copper = "%d cuivre", nothing = "rien", colon = " : ",
         questItems = "%s (objet de quête)",
         tipLooted = "fouillé %d×", tipQuest = "quête", tipCoin = "Pièces", tipMore = "+%d de plus", tipAll = "Tout", percent = "%d %%",
-        tooltipOn = "l'infobulle des monstres montre ce que vous y avez trouvé.", tooltipOff = "l'infobulle des monstres ne montre plus le butin. /ledger tooltip le fait revenir.",
-        optTooltip = "Montrer dans l'infobulle d'un monstre ce qu'il vous a donné", optFrom = "Afficher les objets à partir de :",
+        tipBoth = "%d× · vous %d×", tipAllOf = "%d×", tipYou = "vous %d×", percentTenths = "0,%d %%", percentUnder = "<0,1 %",
+        tooltipOn = "l'infobulle des monstres montre ce qu'ils donnent.", tooltipOff = "l'infobulle des monstres ne montre plus le butin. /ledger tooltip le fait revenir.",
+        optTooltip = "Montrer dans l'infobulle d'un monstre ce qu'il donne", optFrom = "Afficher les objets à partir de :",
+        optFigures = "Utiliser les chiffres de tous les joueurs (l'application RookieLedger Sync les apporte)",
+        figuresHeld = "chiffres de tous les joueurs : %d monstres, d'après les envois jusqu'au %s.",
+        figuresNone = "pas de chiffres des autres joueurs : l'application RookieLedger Sync les apporte, et le jeu les lit à la connexion ou au /reload.",
+        dateFormat = "%d/%m/%Y",
         quality1 = "Commun", quality2 = "Inhabituel", quality3 = "Rare", quality4 = "Épique",
     },
 }
@@ -294,6 +307,9 @@ end
 local function Status()
     local t = ns.Totals()
     ns.Print(ns.L.status, t.c, t.s, t.d, t.g, t.m)
+    if ns.Figures then
+        ns.Print(ns.Figures.Describe())
+    end
 end
 
 local function Command(text)
@@ -338,6 +354,9 @@ frame:SetScript("OnEvent", function(_, event, name)
         if ns.Group then
             pcall(ns.Group.Init)   -- the log of groups is for study: without it everything else works
         end
+        if ns.Figures then
+            pcall(ns.Figures.Load)   -- all players' figures, when the app wrote them; the tooltip's own without
+        end
         if ns.Tooltip then
             pcall(ns.Tooltip.Init)   -- a client without that tooltip loses it, and nothing else
         end
@@ -347,7 +366,8 @@ frame:SetScript("OnEvent", function(_, event, name)
         ns.Print(ns.L.announce, ns.version)
         if ns.fresh then
             ns.Print(ns.L.loaded)
-            ns.Print(ns.L.first)
+            -- All players' figures at the first login: the app that brought them is installed already.
+            ns.Print(ns.Figures and ns.Figures.Held() and ns.L.firstApp or ns.L.first)
         end
     end
 end)
