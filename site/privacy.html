@@ -27,11 +27,14 @@ hr { border: 0; border-top: 1px solid var(--edge); margin: 28px 0; }
 gathered or looted it. It keeps this on your computer, in the game's own folder. It records no character name,
 account name, realm, guild, chat, gold total or inventory.</p>
 
-<h2>What the sync app sends</h2>
+<h2>What the sync app sends and brings back</h2>
 <p>The sync app (RookieLedger Sync) uploads that record to this site after a game session, when it has changed. With
-it goes a random token the addon made, which tells the site that two uploads are the same record. The app reads no
-other file, sends no telemetry and contacts no other site. On Windows it also asks this site every 10 minutes
-whether it is up, without the token, to show it in its window.</p>
+it goes a random token the addon made, which tells the site that two uploads are the same record. Besides the
+addon's own files, the app reads no file, sends no telemetry and contacts no other site. On Windows it also asks this
+site every 10 minutes whether it is up, without the token, to show it in its window.</p>
+<p>Every 6 hours, and after an upload, it asks this site for the totals of all players, without the token, and
+writes them into the game's AddOns folder as <code>RookieLedger_Data</code>, for the monster tooltip. The switch in
+its window, or <code>--figures off</code>, stops that and removes the folder.</p>
 
 <h2>What this site keeps</h2>
 <ul>
@@ -57,12 +60,15 @@ on <a href="https://github.com/kriegalex/rookieledger/issues">GitHub</a> with yo
 où vous l'avez récolté ou fouillé. Il le garde sur votre ordinateur, dans le dossier du jeu. Il ne consigne aucun
 nom de personnage, de compte, de royaume ou de guilde, ni discussion, ni total d'or, ni inventaire.</p>
 
-<h2>Ce que l'outil de synchronisation envoie</h2>
+<h2>Ce que l'outil de synchronisation envoie et rapporte</h2>
 <p>L'outil de synchronisation (RookieLedger Sync) envoie ces données à ce site après une session de jeu, quand
 elles ont changé. Il y joint un jeton aléatoire créé par l'addon, qui indique au site que deux envois viennent des
-mêmes données. L'outil ne lit aucun autre fichier, n'envoie aucune télémétrie et ne contacte aucun autre site. Sous
-Windows, il demande aussi à ce site toutes les 10 minutes s'il répond, sans le jeton, pour l'afficher dans sa
-fenêtre.</p>
+mêmes données. En dehors des fichiers de l'addon, l'outil ne lit aucun fichier, n'envoie aucune télémétrie et ne
+contacte aucun autre site. Sous Windows, il demande aussi à ce site toutes les 10 minutes s'il répond, sans le
+jeton, pour l'afficher dans sa fenêtre.</p>
+<p>Toutes les 6 heures, et après un envoi, il demande aussi à ce site les totaux de tous les joueurs, sans le jeton,
+et les écrit dans le dossier des addons du jeu sous le nom <code>RookieLedger_Data</code>, pour l'infobulle des
+monstres. L'interrupteur de sa fenêtre, ou <code>--figures off</code>, arrête cela et retire le dossier.</p>
 
 <h2>Ce que ce site conserve</h2>
 <ul>

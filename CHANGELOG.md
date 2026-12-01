@@ -1,3 +1,20 @@
+# RookieLedger v0.10.0
+
+- With the sync app, a monster's tooltip shows what all players' corpses of that kind held, not only yours: the
+  heading gives how many corpses the figures are made of, then your own part (`1240x · you 12x`). A monster nobody
+  else has uploaded yet shows your own figures, headed `you 12x`. In the AddOns options you can keep to your own
+  figures.
+- The sync app asks the site for those figures every 6 hours and after each upload, and writes them into the game,
+  in an addon folder of their own beside RookieLedger: `RookieLedger_Data`. The game reads them at login or
+  `/reload`. Its window has a *Players' figures* row with a switch, and `--figures off` does the same; off, or with
+  `--uninstall`, the folder is removed.
+- A rate under 1 % has a decimal, so that a rare drop no longer reads 0 %.
+- For who runs a site of their own: the read API gives every monster's loot in one document, `/v1/loot`, which the
+  sync app asks for. A site older than v0.10.0 answers 404, and its members see their own figures. The upload
+  service keeps SQLite's temporary data in memory, so that it works with a read-only filesystem without a writable
+  `/tmp`, and answers 500 when the database fails, where the connection dropped.
+- Until version 1.0, RookieLedger is a beta: things can still change between versions.
+
 # RookieLedger v0.9.0
 
 - Corpses you loot in a group now count, in a party under group loot, in the open world and in dungeons. A corpse
