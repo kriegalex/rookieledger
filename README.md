@@ -11,7 +11,8 @@ client and servers, and see it on a [map](https://rookieledger.21crypto.ch/):
 - what each kind of monster drops, and how much coin;
 - how often a monster gives the item a quest asks for.
 
-It also shows where the guides are out of date.
+It also shows where the guides are out of date. In game, a monster's tooltip shows what it drops: from every
+player's figures with the companion app, from your own without it.
 
 RookieLedger is in beta until version 1.0: it records and uploads reliably, but what it records, the map and the
 way files are published can still change from one version to the next. Every version below 1.0 is a beta, whatever
@@ -96,31 +97,37 @@ The window lists the last 50 things recorded (the monster or the vein, the items
 of this session and in total. The minimap button opens it with a left click and the addon's options with a right click;
 its tooltip gives the counts. The window can also be opened from the game's AddOns options.
 
-Pointing at a monster shows, under its tooltip, what that kind of monster gave you so far: how many you looted, each
-item with how often it was there, the quest items against the corpses looted while the quest wanted them, and the
-coin on average. These are your own figures, the only ones the addon has: it receives nothing from the site.
-Under ten corpses a rate reads "3/7", not as a percentage. In the AddOns options you can switch these lines off and
-choose the quality from which items are shown (all of them, or from common, uncommon, rare or epic up).
+Pointing at a monster shows, under its tooltip, what that kind of monster gives: how many corpses the figures are
+made of, each item with how often it was there, the quest items against the corpses looted while the quest wanted
+them, and the coin on average. With the companion app these are all players' figures, as the site adds them up, and
+the heading gives your own part: `1240x · you 12x`. A monster the site does not know yet shows your own figures,
+headed `you 12x`. Without the app every tooltip shows your own, headed `looted 12x`. Under ten corpses a rate reads
+"3/7", not as a percentage; under 1 % it has a decimal. In the AddOns options you can switch these lines off,
+choose the quality from which items are shown (all of them, or from common, uncommon, rare or epic up), and keep to
+your own figures.
 
 At every login the addon says in the chat which version is running; a copy taken from this repository instead of
 a release says `dev`.
 
 **The addon sends nothing**, in game or out of it: no addon messages, no chat, nothing to other players. It writes
 its record and the per-character file to its saved files when you log out, as every addon does. Without the
-companion app the record never leaves your computer.
+companion app the record never leaves your computer. What it receives is all players' figures, which the companion
+app writes into an addon folder of their own beside it, `RookieLedger_Data`: the addon reads them when you log in or
+`/reload`, and keeps them out of its saved files, so that they are never sent back.
 
 The addon is free, its code is readable, and it shows no advertising, as Blizzard's add-on policy requires.
 
 ## The companion app
 
 The game cannot send data to a website; an addon can only write a file when you log out. The companion app watches
-that file and uploads it.
+that file and uploads it. It also brings back all players' figures for the monster tooltip.
 
 1. Download `RookieLedgerSync.exe` (Windows) or `rookieledger-sync-linux-amd64` (Linux) from the
    [latest release](../../releases/latest).
 2. Windows: double-click it. It copies itself to `%LocalAppData%\RookieLedgerSync`, sets that copy to start with
    your session and opens a small window, so the downloaded file can be deleted. The window says whether the site
-   answers, when your data was last synced and whether the addon's data was found. Closing it leaves the app
+   answers, when your data was last synced, whether the addon's data was found and how many kinds of monster the
+   players' figures it brought back hold. Closing it leaves the app
    running behind its icon in the notification area: a click on the icon shows the window again, a right-click
    offers to show or hide it, or to quit. To update, download the new version and double-click it.
    The app finds the game by itself: it takes the place Battle.net recorded, then looks for a `World of Warcraft`
@@ -132,6 +139,10 @@ that file and uploads it.
    The app looks at the game's saved files every minute; the window's drop-down list changes that to every 5 or
    10 minutes. The game only writes those files when you log out or reload. While the site does not answer, the
    app tries again every minute, whatever was chosen.
+   *Players' figures*, above *Check for new data*, are all players' figures for the monster tooltip. The app asks
+   the site for them every 6 hours and after each upload, and writes them into `Interface\AddOns\RookieLedger_Data`
+   of every install that has the addon; the game shows them from your next login or `/reload`. The switch at the
+   end of that row stops it and removes that folder.
    *Start with Windows*, below *Check for new data*, is on at first: switch it off and the app runs only when
    you start it. The *Advanced settings* button opens three more below. *Address* is the site the app uploads to: left
    empty, it is the RookieLedger site; for a site of your own or of your guild, type the address its keeper gives
@@ -139,8 +150,9 @@ that file and uploads it.
    the app sends your data to the new site at once; the line below the field says whether the address answers as a
    RookieLedger server. *Show details (debug)* makes the window say why something does
    not work: why the site was not reached (no connection, a name not found, a firewall or antivirus in between,
-   the site down), and what was found of the game (each install with its accounts, whether the addon is there and
-   has saved, or a `World of Warcraft` folder that holds another version of the game but not `_forever_`). The same
+   the site down), what was found of the game (each install with its accounts, whether the addon is there and
+   has saved, or a `World of Warcraft` folder that holds another version of the game but not `_forever_`), and the
+   players' figures (up to which upload they go, or that the site gives none). The same
    details go to the app's log, whose place the last line shows: `%AppData%\RookieLedgerSync\sync.log`.
    Linux: `chmod +x rookieledger-sync-linux-amd64 && ./rookieledger-sync-linux-amd64 --install` (a systemd user unit).
 3. Play. On a site open to all, such as the one this addon was written for, uploads start by themselves after your
@@ -156,14 +168,16 @@ block unsigned programs with no bypass.
 |---|---|
 | `--status` | Shows the saved files found, their tokens and why the site refused a file, or what was found of the game when there is none, then exits |
 | `--once` | One pass, then exits |
-| `--install` / `--uninstall` | Adds or removes the start with your session (Windows: `--uninstall` also stops and removes the installed copy) |
+| `--install` / `--uninstall` | Adds or removes the start with your session. `--uninstall` also removes the `RookieLedger_Data` folders it wrote, and on Windows stops and removes the installed copy |
 | `--wow-dir DIR` | The `World of Warcraft` folder, when it is not found by itself (remembered); on Windows the window's button does the same |
 | `--url URL` | Another site's upload address, read as the window's *Address* reads it: `example.org` is enough, and only `https://` is taken, but for a site on the same computer. Remembered; `--url default` goes back |
+| `--figures on` / `--figures off` | Whether the app writes all players' figures for the monster tooltip: on unless switched off, remembered. Off removes the `RookieLedger_Data` folders it wrote; on Windows the window's switch does the same |
 | `--background` | Windows: starts without opening the window, as the start with your session does |
 
-### What the app sends, and where
+### What the app sends and brings back, and where
 
-- It contacts one address only: the upload site (by default the RookieLedger site).
+- It contacts one site only: the upload site (by default the RookieLedger site), whose read API also gives the
+  players' figures.
 - Until your token is registered, it asks "is this token known?" at most once every 30 minutes and sends nothing else.
 - Once registered, it sends the addon's account-wide saved file
   (`WTF/Account/<account>/SavedVariables/RookieLedger.lua`) when its content has changed, with the token. That file
@@ -171,7 +185,15 @@ block unsigned programs with no bypass.
   deeper, is not read.
 - On Windows it also asks the site whether it is up, without the token, when it looks at the saved files and
   nothing else was sent for 10 minutes: the window shows the answer.
-- It reads no other file, sends no telemetry and does not update itself.
+- Every 6 hours, and at the pass after an upload, it asks the site's read API for all players' figures
+  (`/v1/loot`), without the token; most of the time the answer is that nothing changed. It writes them into the
+  game in a folder of its own, `Interface/AddOns/RookieLedger_Data`, beside the addon in every install that has
+  it, and nowhere else. The game runs that file, so the app writes into it only numbers it formats itself, never
+  text from the site. A site that gives none, such as one with an older server, is asked again a day later, and
+  figures written before for another site are removed. Uninstalling the Store package leaves that folder: switch
+  the figures off first, or delete it.
+- Besides the saved file and the addon's own `RookieLedger.toc` (for the game version the figures' folder must
+  name), it reads no file, sends no telemetry and does not update itself.
 
 The token is the only credential: it is what ties your record to you. Give it to nobody, except to the ledger
 keeper of a site that registers tokens by hand; to stop uploading, run `--uninstall`, or ask the keeper to revoke
@@ -282,6 +304,7 @@ curl http://localhost:8788/v1/openapi.json                             # the con
 | `/v1/nodes`, `/v1/nodes/{id}`, `/v1/nodes/{id}/places` | per kind of vein or herb: what it gave, and where it was gathered |
 | `/v1/maps`, `/v1/maps/{id}`, `/v1/maps/{id}/node-places`, `/v1/maps/{id}/creature-places` | everything placed on one map |
 | `/v1/places` | every place of every map in one compact document: what a map page loads |
+| `/v1/loot` | every kind of monster's loot in one compact document: what the companion app writes for the addon's tooltip |
 | `/v1/recipes`, `/v1/recipes/{id}` | the skill at which a recipe's colour turns, and skill points per craft |
 | `/v1/disenchants` | what disenchanting gave, per quality, class and item level |
 
@@ -296,6 +319,8 @@ curl http://localhost:8788/v1/openapi.json                             # the con
   read them from a browser.
 - Within `/v1` fields are only ever added. A change that would break a client gets a new prefix.
 - New uploads show within 15 seconds.
+- The companion app asks a site for `/v1/loot` to bring its members all players' figures. A site whose server is
+  older answers 404, and its members' tooltips show their own figures until it is updated.
 
 It answers everyone unless started with `--auth key` (or with `LEDGER_API_AUTH=key` in its environment, which is the
 switch for a deployment). Then every request needs `Authorization: Bearer <key>`:
