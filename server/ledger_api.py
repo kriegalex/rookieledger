@@ -15,6 +15,8 @@ other program. It only reads: the database is opened read-only and no request ch
   GET /v1/maps/{id}/node-places    every gathering place of one map
   GET /v1/maps/{id}/creature-places  every place of one map where a monster was looted
   GET /v1/places                   every place of every map in one compact document: what a map page loads
+  GET /v1/loot                     every kind of monster's loot in one compact document: what the sync app gives the
+                                   addon, for its tooltips
   GET /v1/recipes[/{id}]           per recipe: the skill at which its colour turns, skill points per craft
   GET /v1/disenchants              per quality, class and item level: what disenchanting gave
   GET /healthz                     200 while the process answers, with the version of the service
@@ -102,9 +104,9 @@ class View:
 
     def __init__(self, records, updated_at=None):
         self.record_count, self.updated_at, self.cache, self.cached_bytes = len(records), updated_at, {}, 0
-        # The one large answer, /places, is kept apart from the others and made by one request at a time: the cache
-        # is emptied whenever it is full, and every map page asks for this.
-        self.kept, self.making = None, threading.Lock()
+        # The large answers, /places and /loot (see WHOLE), are kept apart from the others and made by one request at
+        # a time: the cache is emptied whenever it is full, and every map page or sync app asks for one of them.
+        self.kept, self.making = {}, threading.Lock()
         self.items, self.maps = {}, {}
         self._creatures(records)
         self._nodes(records)
@@ -284,7 +286,8 @@ def root(view, q, prefix):
                        "maps": len(view.maps), "recipes": len(view.recipes),
                        "disenchants": len(view.disenchants)},
             "links": {name: f"{prefix}/{name}" for name in
-                      ("creatures", "items", "nodes", "maps", "places", "recipes", "disenchants", "openapi.json")}}
+                      ("creatures", "items", "nodes", "maps", "places", "loot", "recipes", "disenchants",
+                       "openapi.json")}}
 
 
 def creatures(view, q):
@@ -333,6 +336,17 @@ def places(view, q):
     return {"maps": [{"id": map_id, **maps[map_id]} for map_id in sorted(maps)]}
 
 
+def loot(view, q):
+    """Every kind of monster's loot, as few bytes as JSON allows: the sync app asks for all of it, to write it where
+    the addon finds it. The totals of /creatures, without the places and without the rates, which follow from the
+    counts."""
+    return {"updated_at": view.updated_at, "creatures": [
+        {"id": c["id"], "corpses": c["corpses"], "coin_corpses": c["coin_corpses"], "coin_total": c["coin_total"],
+         "drops": [n for d in c["drops"] for n in (d["item"], d["times"], d["quantity"])],
+         "quest_drops": [n for d in c["quest_drops"] for n in (d["item"], d["chances"], d["drops"], d["quantity"])]}
+        for c in (view.creatures[creature] for creature in sorted(view.creatures))]}
+
+
 def recipes(view, q):
     profession = _number(q, "profession")
     rows, key = _by_id(view.recipes)
@@ -373,11 +387,15 @@ ROUTES = [
      lambda v, q, map: creature_places(v, q, map_id=_one(v.maps, map, "map")["id"]), ["CreaturePlace"],
      "Every place of one map where a monster was looted"),
     ("/places", (), places, "Places", "Every place of every map, in one compact document: what a map page loads"),
+    ("/loot", (), loot, "Loot", "Every kind of monster's loot, in one compact document: what the addon's tooltips load"),
     ("/recipes", ("profession",) + PAGING, recipes, ["Recipe"], "Recipes, with the skill at which their colour turns"),
     ("/recipes/{recipe}", (), lambda v, q, recipe: _one(v.recipes, recipe, "recipe"), "Recipe", "One recipe"),
     ("/disenchants", ("quality", "item_class", "item_level") + PAGING, disenchants, ["Disenchant"],
      "What disenchanting gave, per quality, class and item level"),
 ]
+# The documents that are made whole and kept apart from the cache, with what the log says of their size.
+WHOLE = {"/places": lambda view: "%d places" % (len(view.node_places) + len(view.creature_places)),
+         "/loot": lambda view: "%d creatures" % len(view.creatures)}
 _ROUTER = [(re.compile(re.sub(r"\{(\w+)\}", r"(?P<\1>[0-9]{1,9})", path)), names, handler)
            for path, names, handler, _schema, _summary in ROUTES]
 
@@ -472,6 +490,19 @@ SCHEMAS = {
         "mining": _FLAT("kind of vein", "the gathers there"), "herbalism": _FLAT("kind of herb", "the gathers there"),
         "creatures": _FLAT("kind of monster", "the corpses looted there")})}},
         "The places of NodePlace and CreaturePlace, all of them, written short"),
+    "Loot": _obj({"updated_at": {"type": ["string", "null"], "format": "date-time",
+                                 "description": "when the last upload these totals hold came in"},
+                  "creatures": {"type": "array", "items": _obj({
+                      "id": {**_INT, "description": "the game's id of the kind of monster"},
+                      "corpses": _COUNT, "coin_corpses": _COUNT, "coin_total": _COUNT,
+                      "drops": {"type": "array", "items": _COUNT,
+                                "description": "three numbers per item, one item after the other: the game's id of "
+                                               "the item, the corpses that held it, how many of it they held"},
+                      "quest_drops": {"type": "array", "items": _COUNT,
+                                      "description": "four numbers per quest item: the game's id of the item, the "
+                                                     "corpses looted while a quest wanted it, those that held it, "
+                                                     "how many of it they held"}})}},
+                 "The totals of Creature for every kind of monster, without places and rates, written short"),
     "Recipe": _obj({
         "id": {**_INT, "description": "the game's id of the recipe's spell"},
         "profession": _NULLABLE({**_INT, "description": "the game's id of the profession; null when only crafts are known"}),
@@ -738,10 +769,10 @@ class Handler(BaseHTTPRequestHandler):
             view = self.server.store.current()
             key = (url.path, url.query)
             # Read once: another request's thread may empty the cache between two looks at it.
-            whole = key == (prefix + "/places", "")
-            entry = view.kept if whole else view.cache.get(key)
+            whole = url.path[len(prefix):] if not url.query and url.path[len(prefix):] in WHOLE else None
+            entry = view.kept.get(whole) if whole else view.cache.get(key)
             if entry is None and whole:
-                entry = self.keep_places(view, prefix, auth)
+                entry = self.keep(view, whole, prefix, auth)
             elif entry is None:
                 document = answer(view, url.path[len(prefix):], url.query, prefix, auth)
                 raw = json.dumps(document, separators=(",", ":")).encode()
@@ -765,21 +796,22 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, packed, headers=headers + (("Content-Encoding", "gzip"),))
         self.send(200, raw, headers=headers)
 
-    def keep_places(self, view, prefix, auth):
-        """Makes /places once per state of the database, and tells the log how large it has become: that size, as
-        the records grow, is what says when a map page should stop loading every place at once."""
+    def keep(self, view, path, prefix, auth):
+        """Makes a document of WHOLE once per state of the database, and tells the log how large it has become:
+        that size, as the records grow, is what says when a map page or the addon should stop loading all of it at
+        once."""
         with view.making:
-            if view.kept is None:
+            if path not in view.kept:
                 started = time.monotonic()
-                raw = json.dumps(answer(view, "/places", "", prefix, auth), separators=(",", ":")).encode()
+                raw = json.dumps(answer(view, path, "", prefix, auth), separators=(",", ":")).encode()
                 packed = gzip.compress(raw, 6, mtime=0)
-                view.kept = (raw, packed, 'W/"%s"' % hashlib.sha256(raw).hexdigest()[:20])
-                sys.stderr.write("%s places document: %d places, %d bytes, %d gzipped, made in %.2f s%s\n" % (
-                    time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), len(view.node_places) + len(view.creature_places),
+                view.kept[path] = (raw, packed, 'W/"%s"' % hashlib.sha256(raw).hexdigest()[:20])
+                sys.stderr.write("%s %s document: %s, %d bytes, %d gzipped, made in %.2f s%s\n" % (
+                    time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), path[1:], WHOLE[path](view),
                     len(raw), len(packed), time.monotonic() - started,
                     " (over %d MiB gzipped: time to load less at once)" % (PLACES_WARN // 2**20)
-                    if len(packed) > PLACES_WARN else ""))
-            return view.kept
+                    if path == "/places" and len(packed) > PLACES_WARN else ""))
+            return view.kept[path]
 
     do_HEAD = do_GET
 

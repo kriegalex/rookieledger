@@ -154,6 +154,23 @@ class Totals(unittest.TestCase):
                    for flat in m[kind].values())
         self.assertEqual(told, len(self.view.node_places) + len(self.view.creature_places))
 
+    def test_all_the_loot_is_in_the_one_document(self):
+        self.assertEqual(self.get("/loot"), {"updated_at": "2026-11-19T22:00:00+00:00", "creatures": [
+            {"id": 1548, "corpses": 2, "coin_corpses": 0, "coin_total": 0, "drops": [2672, 2, 2], "quest_drops": []},
+            {"id": 1674, "corpses": 10, "coin_corpses": 8, "coin_total": 60, "drops": [2589, 5, 7, 4604, 1, 1],
+             "quest_drops": [2834, 7, 5, 5]}]})
+        # It says what the pages say, monster for monster.
+        for short in self.get("/loot")["creatures"]:
+            long = self.get("/creatures/%d" % short["id"])
+            self.assertEqual([short[name] for name in ("corpses", "coin_corpses", "coin_total")],
+                             [long[name] for name in ("corpses", "coin_corpses", "coin_total")])
+            self.assertEqual(short["drops"], [n for d in long["drops"] for n in (d["item"], d["times"], d["quantity"])])
+            self.assertEqual(short["quest_drops"],
+                             [n for d in long["quest_drops"] for n in (d["item"], d["chances"], d["drops"], d["quantity"])])
+        self.assertEqual(ledger_api.answer(ledger_api.View({}), "/loot", ""), {"updated_at": None, "creatures": []})
+        # The example the sync app's tests turn into the addon's data file, and the addon's tests read.
+        self.assertEqual(self.get("/loot"), json.loads((ROOT / "tests" / "fixtures" / "loot.json").read_text()))
+
     def test_monsters_are_placed_where_they_were_looted(self):
         self.assertEqual(self.get("/creatures/1674/places")["data"], [
             {"creature": 1674, "map": 1429, "x": 0.41, "y": 0.65, "corpses": 7},
@@ -185,7 +202,7 @@ class Totals(unittest.TestCase):
     def test_no_member_can_be_told_from_an_answer(self):
         everything = json.dumps([self.get(path) for path in
                                  ("", "/creatures", "/items", "/nodes", "/maps", "/recipes", "/disenchants",
-                                  "/maps/1429/node-places", "/maps/1429/creature-places")])
+                                  "/maps/1429/node-places", "/maps/1429/creature-places", "/places", "/loot")])
         for secret in ("0876cf1e", "1234abcd", "1794800000", "1794900000", "70374"):
             self.assertNotIn(secret, everything)
         self.assertEqual(self.get("")["records"], 2)
@@ -374,6 +391,19 @@ class Http(Service):
             self.assertEqual(self.call("/v1/places", headers={"If-None-Match": headers["ETag"]})[0], 304)
         self.assertEqual(log.getvalue().count("places document: 5 places"), 1)
         self.assertEqual(self.call("/v1/places?limit=5")[0], 400)
+
+    def test_the_loot_is_made_once_and_kept_apart_from_the_places(self):
+        self.upload()
+        with mock.patch.object(ledger_api.sys, "stderr", io.StringIO()) as log:
+            status, headers, body = self.call("/v1/loot", headers={"Accept-Encoding": "gzip"})
+            self.assertEqual((status, headers["Content-Encoding"]), (200, "gzip"))
+            self.assertEqual(json.loads(gzip.decompress(body))["creatures"][0]["id"], 1548)
+            self.server.store.view.cache.clear()
+            self.assertEqual(self.call("/v1/loot", headers={"If-None-Match": headers["ETag"]})[0], 304)
+            self.assertNotEqual(self.call("/v1/places")[1]["ETag"], headers["ETag"])
+        self.assertEqual(log.getvalue().count("loot document: 2 creatures"), 1)
+        self.assertEqual(log.getvalue().count("places document: 5 places"), 1)
+        self.assertEqual(self.call("/v1/loot?limit=5")[0], 400)
 
     def test_the_document_is_served_and_asks_for_no_key(self):
         spec = json.loads(self.call("/v1/openapi.json")[2])
