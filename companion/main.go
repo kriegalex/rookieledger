@@ -39,6 +39,8 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"runtime/debug"
 	"sort"
 	"strings"
 	"sync"
@@ -294,15 +296,18 @@ type syncer struct {
 	tokens map[string]*tokenStatus
 	now    func() time.Time
 
-	logPath    string        // where the log is written, for the window to say; empty when there is none
-	probeEvery time.Duration // how often to ask whether the site is up when nothing else was sent; 0: never
-	changed    func()        // told when the view changes; may be nil
-	wake       chan struct{} // asks the watching loop to look again now; may be nil
-	search     atomic.Bool   // and to search the disks for the game first
-	logged     string        // the details last written to the log
-	candidates []string      // where the game could be, as last searched for while it is not found
-	searched   time.Time     // when that was; zero: to be searched for again
-	mu         sync.Mutex    // guards shown and next
+	logPath    string            // where the log is written, for the window to say; empty when there is none
+	probeEvery time.Duration     // how often to ask whether the site is up when nothing else was sent; 0: never
+	changed    func()            // told when the view changes; may be nil
+	wake       chan struct{}     // asks the watching loop to look again now; may be nil
+	passed     atomic.Int64      // when the watching loop last ended a pass (Unix seconds), for the watchdog; 0: never
+	waiting    atomic.Int64      // how long it waits after it (a time.Duration)
+	noted      map[string]string // why a saved file that changed was not sent, as last logged; the loop's own
+	search     atomic.Bool       // and to search the disks for the game first
+	logged     string            // the details last written to the log
+	candidates []string          // where the game could be, as last searched for while it is not found
+	searched   time.Time         // when that was; zero: to be searched for again
+	mu         sync.Mutex        // guards shown and next
 	shown      view
 	next       *string // the address the window gave, for the watching loop to take before its next pass
 
@@ -398,6 +403,41 @@ func (s *syncer) wait() time.Duration {
 		wait = retryEvery
 	}
 	return wait
+}
+
+// guard runs f, and logs a panic in it with where it happened instead of ending the program: a pass that fails is
+// tried again at the next, and the log says why, where a crash would leave nothing.
+func guard(what string, f func()) (ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("%s failed: %v\n%s", what, r, debug.Stack())
+			ok = false
+		}
+	}()
+	f()
+	return true
+}
+
+// stalled tells whether the watching loop, which last ended a pass at last and then waited wait, should have ended
+// another long ago.
+func stalled(now, last time.Time, wait time.Duration) bool {
+	return now.Sub(last) > 3*wait+2*time.Minute
+}
+
+// watchdog looks every minute whether the watching loop still makes its passes. When it stops, the log says once
+// what each part of the program is doing: where the loop is held. It reads no lock the loop could hold.
+func (s *syncer) watchdog() {
+	var told int64
+	for range time.Tick(time.Minute) {
+		last := s.passed.Load()
+		if last == 0 || last == told || !stalled(time.Now(), time.Unix(last, 0), time.Duration(s.waiting.Load())) {
+			continue
+		}
+		told = last
+		stacks := make([]byte, 1<<20)
+		stacks = stacks[:runtime.Stack(stacks, true)]
+		log.Printf("no pass since %s; what the program is doing:\n%s", time.Unix(last, 0).Format(time.TimeOnly), stacks)
+	}
 }
 
 func configDir() string {
@@ -768,6 +808,21 @@ func (s *syncer) registered(token string) bool {
 	return ts.registered
 }
 
+// note logs why a saved file that changed is not sent, once for each reason in a row: a file that waits says so in
+// the log, where it would otherwise wait in silence. "" forgets the last reason, as the file is sent.
+func (s *syncer) note(path, why string) {
+	if s.noted == nil {
+		s.noted = map[string]string{}
+	}
+	if s.noted[path] == why {
+		return
+	}
+	s.noted[path] = why
+	if why != "" {
+		log.Printf("%s not sent: it %s", filepath.Base(filepath.Dir(filepath.Dir(path))), why)
+	}
+}
+
 // syncFile uploads one saved file if its content is new and its token is registered.
 func (s *syncer) syncFile(path string) {
 	info, err := os.Stat(path)
@@ -776,17 +831,24 @@ func (s *syncer) syncFile(path string) {
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return
-	}
-	token := readToken(data)
-	if token == "" {
+		s.note(path, "could not be read: "+err.Error())
 		return
 	}
 	sum := sha256.Sum256(data)
 	sha := hex.EncodeToString(sum[:])
-	if s.st.Files[path].SHA == sha || !s.registered(token) {
+	if s.st.Files[path].SHA == sha {
 		return
 	}
+	token := readToken(data)
+	if token == "" {
+		s.note(path, "holds no token yet")
+		return
+	}
+	if !s.registered(token) {
+		s.note(path, "waits for its token to be accepted")
+		return
+	}
+	s.note(path, "")
 	code, text, err := s.request("POST", "upload", token, data)
 	switch {
 	case err != nil:
@@ -1036,16 +1098,21 @@ func main() {
 		return
 	}
 	// serve runs watch for as long as the program does; on Windows it also shows the tray icon and the window.
+	go s.watchdog()
 	serve(s, !*background, func() {
 		found := -1
 		for {
-			n := s.pass(finder.roots())
+			n := found
+			guard("a pass", func() { n = s.pass(finder.roots()) })
 			if n != found {
 				log.Printf("%d saved file(s) found", n)
 				found = n
 			}
+			wait := s.wait()
+			s.waiting.Store(int64(wait))
+			s.passed.Store(time.Now().Unix())
 			select {
-			case <-time.After(s.wait()):
+			case <-time.After(wait):
 			case <-s.wake:
 				if s.search.Swap(false) {
 					finder.forget()

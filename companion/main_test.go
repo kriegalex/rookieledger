@@ -4,6 +4,7 @@ import (
 	"compress/gzip"
 	"context"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -828,5 +829,72 @@ func TestAGameOnADiskThatWasNotReadyIsFoundWithoutASearch(t *testing.T) {
 	}
 	if st.remember(nil); len(st.knownDirs()) != 1 {
 		t.Fatal("a search that found nothing made the place forgotten")
+	}
+}
+
+// A panic in a pass is logged with where it happened, and the program goes on: it would otherwise end without a
+// trace, as the Windows program has no console to print it to.
+func TestGuardLogsAPanicAndGoesOn(t *testing.T) {
+	var out strings.Builder
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	if guard("a pass", func() {
+		var m map[string]int
+		m["x"] = 1
+	}) {
+		t.Fatal("a pass that panicked is said to have ended well")
+	}
+	if !strings.Contains(out.String(), "a pass failed: assignment to entry in nil map") ||
+		!strings.Contains(out.String(), "TestGuardLogsAPanicAndGoesOn") {
+		t.Fatalf("the log does not say what failed and where:\n%s", out.String())
+	}
+	if !guard("a pass", func() {}) {
+		t.Fatal("a pass that ended well is said to have failed")
+	}
+}
+
+func TestStalledLoop(t *testing.T) {
+	last := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		wait, after time.Duration
+		stalled     bool
+	}{
+		{time.Minute, 4 * time.Minute, false},
+		{time.Minute, 5*time.Minute + time.Second, true},
+		{time.Hour, 3 * time.Hour, false},
+		{time.Hour, 3*time.Hour + 2*time.Minute + time.Second, true},
+	} {
+		if got := stalled(last.Add(c.after), last, c.wait); got != c.stalled {
+			t.Errorf("waiting %s, %s after the last pass: stalled %v", c.wait, c.after, got)
+		}
+	}
+}
+
+// A saved file that changed and is not sent says why in the log, once for as long as the reason holds.
+func TestAFileThatWaitsSaysWhyOnce(t *testing.T) {
+	var out strings.Builder
+	log.SetOutput(&out)
+	defer log.SetOutput(os.Stderr)
+	root := t.TempDir()
+	writeSaved(t, root, "ACCOUNT", saved(""))
+	target := &site{}
+	server := httptest.NewServer(target)
+	defer server.Close()
+	clock := time.Now()
+	s := newSyncer(server.URL, &clock)
+	for range 3 {
+		s.pass([]string{root})
+		clock = clock.Add(recheckEvery) // the token is asked about again
+	}
+	if n := strings.Count(out.String(), "ACCOUNT not sent: it waits for its token to be accepted"); n != 1 || target.status != 3 {
+		t.Fatalf("said %d times after %d questions:\n%s", n, target.status, out.String())
+	}
+	target.registered = true
+	s.pass([]string{root})
+	writeSaved(t, root, "ACCOUNT", "RookieLedgerDB = {}\n") // a new save without a token
+	s.pass([]string{root})
+	s.pass([]string{root})
+	if target.uploads != 1 || strings.Count(out.String(), "ACCOUNT not sent: it holds no token yet") != 1 {
+		t.Fatalf("%d uploads, log:\n%s", target.uploads, out.String())
 	}
 }
