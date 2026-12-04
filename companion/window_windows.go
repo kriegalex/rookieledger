@@ -8,6 +8,7 @@ import (
 	"log"
 	"math"
 	"runtime"
+	"runtime/debug"
 	"syscall"
 	"unsafe"
 )
@@ -1130,7 +1131,15 @@ func (w *window) key(code uintptr) bool {
 	return true
 }
 
-func windowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
+func windowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (result uintptr) {
+	// A panic must not cross back into Windows, which called this: it is logged with where it happened, and the
+	// message is left to Windows' default.
+	defer func() {
+		if r := recover(); r != nil {
+			log.Printf("the window failed on message %#x: %v\n%s", message, r, debug.Stack())
+			result = call(user32, "DefWindowProcW", hwnd, uintptr(message), wParam, lParam)
+		}
+	}()
 	w := win
 	if w == nil || hwnd != w.hwnd {
 		return call(user32, "DefWindowProcW", hwnd, uintptr(message), wParam, lParam)
@@ -1166,6 +1175,7 @@ func windowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		case menuToggle:
 			w.toggle()
 		case menuQuit:
+			log.Printf("quit from the icon's menu")
 			call(user32, "DestroyWindow", hwnd)
 		}
 	case wmEditBg:
@@ -1233,6 +1243,7 @@ func windowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) uintptr {
 		call(kernel32, "RtlMoveMemory", uintptr(unsafe.Pointer(&place)), lParam, unsafe.Sizeof(place))
 		w.scale(int32(wParam>>16&0xffff), &place)
 	case msgQuit:
+		log.Printf("a newer copy asked this one to leave")
 		call(user32, "DestroyWindow", hwnd)
 	case wmDestroy:
 		w.tray(2) // NIM_DELETE

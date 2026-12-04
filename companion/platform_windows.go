@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -395,6 +396,9 @@ func setupLog(path string) string {
 	}
 	if f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600); err == nil {
 		log.SetOutput(f)
+		// A fatal error is written to the error output, which a program without a console does not have, and the
+		// program ends with no trace: the log gets it too.
+		_ = debug.SetCrashOutput(f, debug.CrashOptions{})
 		return path
 	}
 	log.SetOutput(io.Discard)
