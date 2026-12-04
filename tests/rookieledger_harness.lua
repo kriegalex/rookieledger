@@ -1029,6 +1029,20 @@ A.data = 'RookieLedgerData = { format = 2, updated = 0, creatures = { [1674] = "
 A.load(A.db)
 check("figures of a newer format are left alone, and the tooltip is the account's own",
     A.ns.Figures.Held() == nil and tipOf(1674)[2]:find("fouillé 2×", 1, true))
+-- Older versions of the addon counted the chances of a quest item on corpses in a group that they did not count: the
+-- site then has quest items of a kind, and no corpses.
+A.data = 'RookieLedgerData = { format = 1, updated = 0, creatures = { [1674] = "0,0||2834:7:1", [5555] = "0,0||2834:9:2",'
+    .. ' [5556] = "0,0||" } }'
+A.load(A.db)
+tipLines = tipOf(1674)
+check("a kind whose figures hold quest items but no corpses shows the account's own, with all players' quest items",
+    tipLines[2] == "|cffe6b422RookieLedger|r = |cff8a8a8avous 2×|r" and tipLines[3] == "  |cffffffffÉtoffe de lin|r = 2/2"
+    and tipLines[4] == "  |cff8a8a8aobjet 2834|r|cff8a8a8a (quête)|r = 1/7" and #tipLines == 4, table.concat(tipLines, " | "))
+tipLines = tipOf(5555)
+check("one the account never looted shows the quest items alone, under no count of corpses",
+    tipLines[2] == "|cffe6b422RookieLedger|r = " and tipLines[3] == "  |cff8a8a8aobjet 2834|r|cff8a8a8a (quête)|r = 2/9"
+    and #tipLines == 3, table.concat(tipLines, " | "))
+check("figures that hold nothing of a kind show nothing", #tipOf(5556) == 0, table.concat(tipOf(5556), " | "))
 A.data = nil
 A.load(A.db)
 A.mouseover = nil
