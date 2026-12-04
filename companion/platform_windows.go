@@ -328,6 +328,46 @@ func packaged() bool {
 	return code == uintptr(syscall.ERROR_INSUFFICIENT_BUFFER) // a program outside a package gets APPMODEL_ERROR_NO_PACKAGE
 }
 
+// outsidePath is where a file this program wrote under %APPDATA% is for other programs. The Store package's writes
+// there go to its own folder, which the program sees under the usual path and every other program, Explorer
+// included, only where it is. A path that is not found there is given as it is.
+func outsidePath(path string) string {
+	if !packaged() {
+		return path
+	}
+	var length uint32
+	kernel32.NewProc("GetCurrentPackageFamilyName").Call(uintptr(unsafe.Pointer(&length)), 0)
+	if length == 0 {
+		return path
+	}
+	family := make([]uint16, length)
+	if code, _, _ := kernel32.NewProc("GetCurrentPackageFamilyName").Call(uintptr(unsafe.Pointer(&length)),
+		uintptr(unsafe.Pointer(&family[0]))); code != 0 {
+		return path
+	}
+	real := packageCopy(path, os.Getenv("APPDATA"), os.Getenv("LOCALAPPDATA"), syscall.UTF16ToString(family))
+	if real == "" {
+		return path
+	}
+	if _, err := os.Stat(real); err != nil {
+		return path
+	}
+	return real
+}
+
+// packageCopy is where the package of that family keeps what it writes at path under roaming (%APPDATA%):
+// %LOCALAPPDATA%\Packages\<family>\LocalCache\Roaming. Empty for a path outside roaming.
+func packageCopy(path, roaming, local, family string) string {
+	if roaming == "" || local == "" || family == "" {
+		return ""
+	}
+	rel, err := filepath.Rel(roaming, path)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return ""
+	}
+	return filepath.Join(local, "Packages", family, "LocalCache", "Roaming", rel)
+}
+
 // settle makes this process the one copy that runs for this user, started from the installed place. It returns
 // false when another process is that copy: the installed one it just started, or one that already runs. With
 // renewed, the start brought a setting (--url, --wow-dir): a copy that already runs is asked to leave, since it

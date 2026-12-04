@@ -100,7 +100,8 @@ const (
 	moreLeft, moreWide                = margin + buttonWide + 8, clientWide - 2*margin - buttonWide - 8
 	footTop, footHigh                 = buttonTop + buttonHigh + 10, 40
 	clientHigh                        = footTop + footHigh + 8 // with the advanced settings closed
-	// The advanced settings: a second card of three rows (the address, the debug setting, the log), the address's
+	// The advanced settings: a second card of three rows (the address, the debug setting, the log, whose button shows
+	// it in Explorer and lines up with the Store package's button above), the address's
 	// with a note below its field in the room its longest text takes (the window's noteHigh), then, while the debug
 	// setting is on, the details, in as much room as they need up to maxDetails.
 	moreTop, noteTop    = clientHigh, clientHigh + rowHigh - 2
@@ -109,7 +110,7 @@ const (
 	fieldWide           = saveLeft - 8 - fieldLeft
 	maxDetails          = 196
 	// What the pointer is on.
-	onFolder, onList, onStart, onMore, onField, onSave, onDebug, onFigures = 1, 2, 3, 4, 5, 6, 7, 8
+	onFolder, onList, onStart, onMore, onField, onSave, onDebug, onFigures, onLog = 1, 2, 3, 4, 5, 6, 7, 8, 9
 )
 
 // colours of the window, each as 0xRRGGBB.
@@ -681,6 +682,9 @@ func (w *window) shapes(dc uintptr, dot uint32) {
 		}
 		plain(onSave, saveLeft, moreTop+5, saveWide, rowHigh-10)
 		toggle(w.s.st.debug(), w.debugTop())
+		if w.s.logPath != "" {
+			plain(onLog, clientWide-inside-startWide, w.logTop()+5, startWide, listHigh)
+		}
 	}
 	if w.picture != 0 {
 		call(gdiplus, "GdipDrawImageRectI", g, w.picture, uintptr(w.px(margin)), uintptr(w.px(22)), uintptr(w.px(44)), uintptr(w.px(44)))
@@ -805,13 +809,12 @@ func (w *window) paint() {
 	rule(w.debugTop())
 	switchRow(text("debug"), w.s.st.debug(), w.debugTop())
 	rule(w.logTop())
-	logPath := w.s.logPath
-	if logPath == "" {
-		logPath = "–"
-	}
 	write(text("log"), w.font, w.colours.dim, inside, w.logTop(), fieldLeft-inside-8, rowHigh, middle)
-	write(logPath, w.font, w.colours.ink, fieldLeft, w.logTop(), clientWide-inside-fieldLeft, rowHigh,
-		middle&^0x8000|0x4000) // DT_PATH_ELLIPSIS: the file's name stays in sight
+	if w.s.logPath == "" { // none could be written
+		write("–", w.font, w.colours.ink, fieldLeft, w.logTop(), clientWide-inside-fieldLeft, rowHigh, middle)
+	} else {
+		write(text("openlog"), w.font, w.colours.ink, clientWide-inside-startWide, w.logTop()+5, startWide, listHigh, centre)
+	}
 	if w.detailsHigh > 0 {
 		// DT_WORDBREAK | DT_EDITCONTROL: a folder's path has no space to break at, and is broken where the line ends.
 		write(w.s.details(), w.font, w.colours.dim, margin, w.detailsTop(), clientWide-2*margin, w.detailsHigh, 0x0010|0x2000)
@@ -856,6 +859,8 @@ func (w *window) under(lParam uintptr) int {
 		return onSave
 	case within(stateLeft, w.debugTop(), clientWide-inside-stateLeft, rowHigh):
 		return onDebug
+	case w.s.logPath != "" && within(clientWide-inside-startWide, w.logTop()+5, startWide, listHigh):
+		return onLog
 	}
 	return 0
 }
@@ -978,6 +983,21 @@ const (
 	dialogGetResult    = 20
 	itemGetDisplayName = 5
 )
+
+// showInFolder opens Explorer at the folder that holds path, the file selected, as "Open file location" does.
+func showInFolder(path string) {
+	call(ole32, "CoInitializeEx", 0, 2) // COINIT_APARTMENTTHREADED, for this thread; asking twice does no harm
+	var list uintptr                    // the file as the shell names it, which Windows allocated
+	if int32(call(shell32, "SHParseDisplayName", uintptr(unsafe.Pointer(utf16(path))), 0,
+		uintptr(unsafe.Pointer(&list)), 0, 0)) < 0 || list == 0 {
+		log.Printf("%s cannot be shown in Explorer", path)
+		return
+	}
+	defer call(ole32, "CoTaskMemFree", list)
+	if int32(call(shell32, "SHOpenFolderAndSelectItems", list, 0, 0, 0)) < 0 {
+		log.Printf("%s cannot be shown in Explorer", path)
+	}
+}
 
 // folderDialog makes Windows' dialog for opening a file, set to pick a folder of the disk: the one every program
 // shows since Windows Vista, with the address bar, the search and the person's pinned folders. Zero when Windows
@@ -1221,6 +1241,8 @@ func windowProc(hwnd uintptr, message uint32, wParam, lParam uintptr) (result ui
 			w.setDebug()
 		case onFigures:
 			w.setFigures()
+		case onLog:
+			showInFolder(outsidePath(w.s.logPath))
 		}
 	case wmCursor:
 		if w.hover == 0 || lParam&0xffff != 1 { // HTCLIENT: the pointer is inside the window, not on its frame
