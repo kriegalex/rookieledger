@@ -295,6 +295,7 @@ func removeAutostart() error {
 	if target, targetErr := installedExe(); targetErr == nil {
 		if self, selfErr := os.Executable(); selfErr != nil || !samePath(self, target) {
 			_ = os.Remove(target)
+			_ = os.Remove(filepath.Dir(target)) // the folder it was put in, once empty
 		}
 	}
 	return err
