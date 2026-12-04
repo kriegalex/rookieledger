@@ -51,6 +51,7 @@ var texts = map[string][2]string{ // English, French
 	"address":         {"Address", "Adresse"},
 	"save":            {"Save", "Enregistrer"},
 	"log":             {"Log", "Journal"},
+	"openlog":         {"Open the folder…", "Ouvrir le dossier…"},
 	"notledger":       {"This address answers, but it is not a RookieLedger server (answer %d). Check the address with the server's keeper.", "Cette adresse répond, mais ce n'est pas un serveur RookieLedger (réponse %d). Vérifier l'adresse auprès du responsable du serveur."},
 	"wrongsite":       {"not a RookieLedger server", "pas un serveur RookieLedger"},
 	"addresshelp":     {"Empty: the RookieLedger server. Otherwise, the address its keeper gives you.", "Vide : le serveur RookieLedger. Sinon, l'adresse que son responsable vous donne."},

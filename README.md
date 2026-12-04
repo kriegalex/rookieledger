@@ -153,7 +153,7 @@ that file and uploads it. It also brings back all players' figures for the monst
    the site down), what was found of the game (each install with its accounts, whether the addon is there and
    has saved, or a `World of Warcraft` folder that holds another version of the game but not `_forever_`), and the
    players' figures (up to which upload they go, or that the site gives none). The same
-   details go to the app's log, whose place the last line shows: `%AppData%\RookieLedgerSync\sync.log`.
+   details go to the app's log, `sync.log`: the *Open the folder…* button of the last row shows it in Explorer.
    Linux: `chmod +x rookieledger-sync-linux-amd64 && ./rookieledger-sync-linux-amd64 --install` (a systemd user unit).
 3. Play. On a site open to all, such as the one this addon was written for, uploads start by themselves after your
    next game session. On a site that registers tokens by hand, type `/ledger token` in game and give the token to

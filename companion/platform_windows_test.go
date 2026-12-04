@@ -147,3 +147,21 @@ func TestTheSearchStaysOutOfHiddenAndSystemFolders(t *testing.T) {
 		}
 	}
 }
+
+// The Store package's writes under %APPDATA% are kept in its own folder, where Explorer finds them.
+func TestPackageCopy(t *testing.T) {
+	roaming, local := `C:\Users\p\AppData\Roaming`, `C:\Users\p\AppData\Local`
+	family := "18768RetroRookie.RookieLedgerSync_qx1ad9vpm2mc8"
+	for path, want := range map[string]string{
+		roaming + `\RookieLedgerSync\sync.log`: local + `\Packages\` + family + `\LocalCache\Roaming\RookieLedgerSync\sync.log`,
+		local + `\RookieLedgerSync\sync.log`:   "",
+		`C:\Users\p\AppData\RoamingElse\x.log`: "",
+	} {
+		if got := packageCopy(path, roaming, local, family); got != want {
+			t.Errorf("%s: %q, want %q", path, got, want)
+		}
+	}
+	if packageCopy(roaming+`\x.log`, roaming, local, "") != "" {
+		t.Error("a path is made without a package")
+	}
+}
