@@ -96,21 +96,40 @@ function Tooltip.Lines(creature)
     local mine = Own(creature)
     local held = not settings.mine and ns.Figures and ns.Figures.Held()
     local all = held and ns.Figures.Of(creature)
-    local shown, heading = all or mine, nil
-    if not shown then
+    -- All players' figures of a kind hold its corpses, or only quest items: older versions of the addon counted the
+    -- chances of a quest item on corpses in a group that they did not count. Without corpses they stand in for no
+    -- one's: the account's own figures are shown, with all players' quest items, which are the better count.
+    local corpses = all and all.n > 0
+    local shown, heading
+    if corpses then
+        shown = all
+        heading = (mine and mine.n > 0) and L.tipBoth:format(all.n, mine.n) or L.tipAllOf:format(all.n)
+    elseif mine then
+        shown = mine
+        if all then
+            local quests, have = {}, {}
+            for _, q in ipairs(all.quests) do
+                quests[#quests + 1], have[q[1]] = q, true
+            end
+            for _, q in ipairs(mine.quests) do
+                if not have[q[1]] then
+                    quests[#quests + 1] = q
+                end
+            end
+            mine.quests = quests
+        end
+        -- With all players' figures there, but no corpses of this kind among them: the account's own, said so.
+        heading = (held and L.tipYou or L.tipLooted):format(mine.n)
+    elseif all and #all.quests > 0 then
+        shown = all
+    else
         return nil
     end
-    if all and mine and mine.n > 0 then
-        heading = L.tipBoth:format(all.n, mine.n)
-    elseif all then
-        heading = L.tipAllOf:format(all.n)
-    elseif held then   -- all players' figures are there, but not of this kind yet: the account's own, said so
-        heading = L.tipYou:format(mine.n)
-    else
-        heading = L.tipLooted:format(mine.n)
+    if shown.n == 0 then   -- quest items alone: a count of no corpses says nothing
+        heading = ""
     end
     local n = shown.n
-    local lines = { { GOLD .. "RookieLedger|r", GREY .. heading .. "|r" } }
+    local lines = { { GOLD .. "RookieLedger|r", heading ~= "" and GREY .. heading .. "|r" or "" } }
 
     -- The items, the most frequent first; those under the quality asked for are left out.
     local from = type(settings.from) == "number" and settings.from or 0
