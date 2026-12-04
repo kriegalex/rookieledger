@@ -983,6 +983,10 @@ N.load(nil)
 check("a first login with the figures does not ask for the app that brought them, and still says where the token is",
     #N.printed == 3 and N.printed[3]:find("si un site demande votre jeton : /ledger token", 1, true)
     and not N.printed[3]:find("compagnon", 1, true), N.printed[3])
+N.ns.Command("")
+check("/ledger counts none, or one, of a thing in the singular in French",
+    N.printed[#N.printed - 1]:find(" : 0 recette observée, 0 fabrication, 0 désenchantement, 0 filon ou plante récolté,"
+        .. " 0 cadavre fouillé.", 1, true), N.printed[#N.printed - 1])
 tipLines = tipOf(1674)
 check("a monster the account never looted shows all players' figures, headed by their corpses",
     tipLines[2] == "|cffe6b422RookieLedger|r = |cff8a8a8a10×|r"
@@ -1029,6 +1033,9 @@ A.data = 'RookieLedgerData = { format = 2, updated = 0, creatures = { [1674] = "
 A.load(A.db)
 check("figures of a newer format are left alone, and the tooltip is the account's own",
     A.ns.Figures.Held() == nil and tipOf(1674)[2]:find("fouillé 2×", 1, true))
+A.ns.Command("")
+check("and several in the plural", A.ns.Totals().m > 1
+    and A.printed[#A.printed - 1]:find(" " .. A.ns.Totals().m .. " cadavres fouillés.", 1, true), A.printed[#A.printed - 1])
 -- Older versions of the addon counted the chances of a quest item on corpses in a group that they did not count: the
 -- site then has quest items of a kind, and no corpses.
 A.data = 'RookieLedgerData = { format = 1, updated = 0, creatures = { [1674] = "0,0||2834:7:1", [5555] = "0,0||2834:9:2",'

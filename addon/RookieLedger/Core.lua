@@ -55,7 +55,10 @@ local TEXTS = {
         loaded = "recording recipe colours, skill-ups, disenchants, gathering and monster loot. /ledger for details.",
         first = "to add your data to the RookieLedger site, install the companion app (see the addon's page). If a site asks for your token: /ledger token",
         firstApp = "if a site asks for your token: /ledger token",
-        status = "%d recipes observed, %d crafts, %d disenchants, %d veins and herbs gathered, %d corpses looted.",
+        -- The counts of /ledger, each as one thing and as several; single: the counts that take the first.
+        status = { "%d recipe observed", "%d recipes observed", "%d craft", "%d crafts", "%d disenchant", "%d disenchants",
+            "%d vein or herb gathered", "%d veins and herbs gathered", "%d corpse looted", "%d corpses looted" },
+        single = { [1] = true },
         token = "Your token (Ctrl+C to copy). It is the key to your record: give it only to the keeper of a site that asks for it:",
         tokenChat = "token: %s",
         help = "/ledger (status) | /ledger show | /ledger tooltip | /ledger minimap | /ledger token",
@@ -86,7 +89,10 @@ local TEXTS = {
         loaded = "note la couleur des recettes, les points de compétence, les désenchantements, la récolte et le butin des monstres. /ledger pour le détail.",
         first = "pour ajouter vos données au site RookieLedger, installer l'application compagnon (voir la page de l'add-on). Si un site demande votre jeton : /ledger token",
         firstApp = "si un site demande votre jeton : /ledger token",
-        status = "%d recettes observées, %d fabrications, %d désenchantements, %d filons et plantes récoltés, %d cadavres fouillés.",
+        status = { "%d recette observée", "%d recettes observées", "%d fabrication", "%d fabrications",
+            "%d désenchantement", "%d désenchantements", "%d filon ou plante récolté", "%d filons et plantes récoltés",
+            "%d cadavre fouillé", "%d cadavres fouillés" },
+        single = { [0] = true, [1] = true },
         token = "Votre jeton (Ctrl+C pour copier). C'est la clé de votre registre : à ne donner qu'au responsable d'un site qui le demande :",
         tokenChat = "jeton : %s",
         help = "/ledger (état) | /ledger show | /ledger tooltip | /ledger minimap | /ledger token",
@@ -306,7 +312,11 @@ end
 
 local function Status()
     local t = ns.Totals()
-    ns.Print(ns.L.status, t.c, t.s, t.d, t.g, t.m)
+    local forms, single, counts = ns.L.status, ns.L.single, {}
+    for i, n in ipairs({ t.c, t.s, t.d, t.g, t.m }) do
+        counts[i] = forms[2 * i - (single[n] and 1 or 0)]:format(n)
+    end
+    ns.Print(table.concat(counts, ", ") .. ".")
     if ns.Figures then
         ns.Print(ns.Figures.Describe())
     end
