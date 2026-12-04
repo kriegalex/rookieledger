@@ -1,3 +1,14 @@
+# RookieLedger v0.10.1
+
+- Some monsters showed `0x · you 1x` in their tooltip and hid your own loot: the site held only quest items for
+  them. They now show your own figures, headed `you 1x`, with all players' quest items.
+- `/ledger` says `1 corpse looted`, not `1 corpses looted`.
+- The sync app for Windows writes to its log why it stopped, when it fails, and why a saved file waits to be sent.
+  In *Advanced settings*, the *Log* row has an *Open the folder…* button that shows the log in Explorer, also for
+  the Microsoft Store version: send it along when you report a problem.
+- `--uninstall` also removes the app's emptied folder.
+- Until version 1.0, RookieLedger is a beta: things can still change between versions.
+
 # RookieLedger v0.10.0
 
 - With the sync app, a monster's tooltip shows what all players' corpses of that kind held, not only yours: the
