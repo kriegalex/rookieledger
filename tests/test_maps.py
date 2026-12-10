@@ -21,9 +21,11 @@ class Names(unittest.TestCase):
             folder.mkdir(parents=True)
             (folder / "creaturecache.wdb").write_bytes(cache_file({
                 1017: "Faucheur des hautes-terres".encode(), 1525: "Squelette pourrissant".encode(),
-                7: b"\xff\xfe not text", 8: b"x", 9: b" padded "}))
+                255534: "Bennic «\u00a0Mauvais vent\u00a0»".encode(),   # French spaces that do not break
+                7: b"\xff\xfe not text", 8: b"x", 9: b" padded ", 10: b"a\ttab"}))
             self.assertEqual(build_names.creatures(install, "frFR"),
-                             {1017: "Faucheur des hautes-terres", 1525: "Squelette pourrissant"})
+                             {1017: "Faucheur des hautes-terres", 1525: "Squelette pourrissant",
+                              255534: "Bennic «\u00a0Mauvais vent\u00a0»"})
 
     def test_the_asker_is_written_with_its_list_and_taken_out_when_the_list_is_empty(self):
         with tempfile.TemporaryDirectory() as install:
