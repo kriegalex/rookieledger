@@ -24,6 +24,9 @@ from gamedata import AGENT, GameData
 ASKER = Path(__file__).absolute().parent / "asker"   # the addon that asks the game for names, without its list
 ASKER_NAME = "RookieLedgerNames"
 NAME_AT = 15        # bytes into a record of the creature cache: where the name starts, after the lengths of its texts
+# The spaces that do not break, which French puts inside « » and before : ; ! ?, as in "Bennic « Mauvais vent »". A
+# name keeps them; they only must not count against it where Python calls every space but the plain one unprintable.
+NO_BREAK = str.maketrans({"\u00a0": " ", "\u202f": " "})
 
 
 def creatures(install, locale, product="_forever_"):
@@ -46,7 +49,7 @@ def creatures(install, locale, product="_forever_"):
             name = raw.decode("utf-8")
         except UnicodeDecodeError:
             continue
-        if 1 < len(name) <= 100 and name.isprintable() and name == name.strip():
+        if 1 < len(name) <= 100 and name.translate(NO_BREAK).isprintable() and name == name.strip():
             names[creature] = name
     return names
 
