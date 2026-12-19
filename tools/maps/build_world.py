@@ -10,8 +10,9 @@ rectangle of the one above it. This puts them all on one canvas, the world's, wh
 - close in, every zone's picture, fully explored, over that. A zone's picture also draws what lies round the zone,
   as bare paper or with a neighbour's name on it. So where several zones draw the same place, the one whose own
   land it is has it: a zone's own land is what its explored pieces cover. Elsewhere each counts for as much as the
-  place is deep inside its picture, so that one hands over to the next without a line. A city's map is not laid
-  over its zone's: it is another kind of drawing;
+  place is deep inside its picture, so that one hands over to the next without a line. A city's map, one with no
+  explored pieces of its own, is not laid over the zone it lies inside: it is another kind of drawing. One that
+  reaches out of its zone (Orgrimmar, Stormwind) is laid, as its zone's map leaves its place bare;
 - in between, a mix of the two, so that zooming in dissolves the world's map into the zones';
 - closest of all, one zoom further than the zones' pictures hold, the game's minimap over the zones' own land: the
   ground as the game shows it from above, which is where the detail of a close view comes from.
@@ -46,7 +47,6 @@ GRAIN = 7                           # of 255: how strong the paper's grain over 
 STROKE = 13                         # pixels of a world's or continent's picture: strokes thinner than this are lettering
 OTHERS = 0.02                       # how much a zone's picture counts outside the zone's own land, of what it counts on it
 SHORE = 9                           # pixels of a zone's picture: how far past its explored pieces its own land goes
-CITY = 0.35                         # a map inside another and smaller than this share of it is a city's
 ADT = 1600 / 3                      # yards: the side of a square of the game's terrain, which is one minimap tile
 MINIMAP = 0.9                       # how much the minimap covers the zones' pictures at the closest zoom, on land
 FAR, NEAR = 1300, 4000              # canvas widths in pixels: at FAR or less the world's map alone, from NEAR on
@@ -159,14 +159,15 @@ class World:
                 land.paste(ImageChops.lighter(land.crop((at[0], at[1], at[0] + w, at[1] + h)), piece.getchannel("A")), at)
         return (image.convert("RGB"), land) if with_land else image.convert("RGB")
 
-    def inner(self, zone, others):
-        """Whether a zone's map lies inside another's and is much smaller: a city's."""
+    def city(self, zone):
+        """Whether a zone's map is a city's: one with no explored pieces of its own."""
+        return not any(self.overlay_tiles.get(o["ID"]) for o in self.overlays.get(self.art[zone], ()))
+
+    def inside(self, zone, others):
+        """Whether a zone's map lies wholly inside another's. others: {zone: rectangle}."""
         x0, y0, x1, y1 = others[zone]
-        for other, (a0, b0, a1, b1) in others.items():
-            if other != zone and a0 <= x0 and b0 <= y0 and a1 >= x1 and b1 >= y1 \
-                    and (x1 - x0) * (y1 - y0) < CITY * (a1 - a0) * (b1 - b0):
-                return True
-        return False
+        return any(other != zone and a0 <= x0 and b0 <= y0 and a1 >= x1 and b1 >= y1
+                   for other, (a0, b0, a1, b1) in others.items())
 
 
 def depth(width, height, edge, power, inside=None):
@@ -270,7 +271,7 @@ def pictures(world):
         for zone, rect in rects.items():
             zone_box = world.box(game_world, rect)
             zones[zone] = (continent, zone_box)
-            if not world.inner(zone, rects):
+            if not (world.city(zone) and world.inside(zone, rects)):
                 picture, land = world.picture(zone, with_land=True)
                 near_layers.append(Layer(picture, zone_box, ZONE_EDGE, ZONE_POWER, land=land))
     lanczos = Image.Resampling.LANCZOS
