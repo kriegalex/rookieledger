@@ -139,6 +139,22 @@ def zone_sea(picture, own):
     return np.isin(labels, open_sea[open_sea > 0])
 
 
+def seeded_land(picture, seeds):
+    """The land of a map no zone's explored pieces outline, as a mask of its size: a watershed between its coast's ink,
+    its sea (its pale shallows and the picture's edge) and points on its land (`seeds`, in its pixels). Adapted from
+    OpenMap's gapfill.py (source_land)."""
+    hsv = np.asarray(picture.filter(ImageFilter.GaussianBlur(1.5)).convert("HSV"), np.float32) / 255
+    rise = (np.clip((0.62 - hsv[..., 2]) / 0.35, 0, 1) * 254).astype(np.uint8)        # its ink is the ridge
+    markers = np.zeros(rise.shape, np.int16)
+    markers[ndimage.binary_erosion(ndimage.gaussian_filter(hsv[..., 1], 3) < 0.40, iterations=3)] = 1
+    markers[:8], markers[-8:], markers[:, :8], markers[:, -8:] = 1, 1, 1, 1
+    for x, y in seeds:
+        markers[y - 3:y + 3, x - 3:x + 3] = 2
+    land = ndimage.watershed_ift(rise, markers) == 2
+    land = ndimage.binary_fill_holes(ndimage.binary_closing(land, iterations=5))      # (its city's streets: land)
+    return ndimage.binary_opening(land, iterations=2)
+
+
 def islands(picture, points):
     """Where the islands around `points` are on a map, 0 to 1 per pixel: grown from each point out to its coast (the
     dark ink round it), and no further than ISLAND_REACH."""

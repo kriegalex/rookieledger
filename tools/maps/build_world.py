@@ -13,7 +13,8 @@ rectangle of the one above it. This puts them all on one canvas, the world's, wh
   zones paint the same place, the one whose own land is nearer has it, and a zone's painted sea shows only near a
   coast, not out to its frame with the sea's names and compass roses. A city's map, one with no
   explored pieces of its own, is not laid over the zone it lies inside: it is another kind of drawing. One that
-  reaches out of its zone (Orgrimmar, Stormwind) is laid, as its zone's map leaves its place bare. Under the zones'
+  reaches out of its zone (Orgrimmar, Stormwind) is laid, as its zone's map leaves its place bare. Gilneas, no zone
+  of this client, is drawn from its map of before the Cataclysm, which its files still hold. Under the zones'
   pictures and between them lies the ground (ground.py): land as the zones' blank parchment, cut along the coast,
   and sea as the parchment they paint their sea on, nothing out of focus;
 - in between, a mix of the two, so that zooming in dissolves the world's map into the zones';
@@ -58,6 +59,18 @@ TERR_FRAME = 5                      # world units: how far in from its frame its
 TERR_BLEND = 3                      # world units: how fast a zone's claim falls off away from its own land
 TERR_SEA = (12, 20)                 # world units off the coast where a zone's painted sea is whole and where it is gone
 SHORE = 9                           # pixels of a zone's picture: how far past its explored pieces its own land goes
+# Gilneas is no zone of this client's tables, but its files still hold Gilneas's map from before the Cataclysm (uiMap
+# 179 of later clients: its parchment, coast and shallows, no towns). As OpenMap does, it is laid where Mists of
+# Pandaria Classic's tables place it, between the zones, its land found from points on it.
+GILNEAS = {
+    "files": (308492, 308496, 308497, 308498, 308499, 308500, 308501, 308502, 308503, 308493, 308494, 308495),
+    "box": (0.652549, 0.349999, 0.722944, 0.420411),       # left, top, right, bottom, as shares of the world's map
+    "seeds": ((334, 400), (747, 267), (614, 333), (560, 160), (700, 520), (450, 520), (250, 300), (400, 250)),
+}
+UNZONED_FRAME = (30, 140)           # pixels of such a map in from its edge where it is gone and where whole: a long fade,
+                                    # so that its edge does not read as a line on the blank parchment
+UNZONED_KNOT = 110                  # pixels of such a map: its corners, the frame's knots, are left out
+UNZONED_SHALLOWS = (22, 38)         # pixels of such a map off its coast where its sea is whole and where it is gone
 ADT = 1600 / 3                      # yards: the side of a square of the game's terrain, which is one minimap tile
 MINIMAP = 0.9                       # how much the minimap covers the zones' pictures at the closest zoom, on land
 FAR, NEAR = 1300, 4000              # canvas widths in pixels: at FAR or less the world's map alone, from NEAR on
@@ -202,10 +215,12 @@ class Layer:
     """A picture laid on the canvas at a box, with how far each of its pixels covers what is under it (`cover`) and
     how much it counts against other layers at the same place (`weight`)."""
 
-    def __init__(self, picture, box, edge, power, inside=None, land=None, unit=None, reach=None):
+    def __init__(self, picture, box, edge, power, inside=None, land=None, unit=None, reach=None, through=None):
         """land: a zone's own land (PIL "L", the picture's size); with `unit` (its picture's pixels per world unit) and
         `reach` (PIL "L", the canvas's size: how far a zone's painted sea may show), it is drawn through its
-        territory. A zone with no own land, a city, is drawn with its edges faded."""
+        territory. A zone with no own land, a city, is drawn with its edges faded. through: how far it covers, 0 to 1
+        over the picture (a float array): it is drawn through that alone, and counts as a zone's picture does outside
+        the zone's own land, so that it and a zone's painting of the same place hand over without a line."""
         self.left, self.top = round(box[0]), round(box[1])
         size = (max(1, round(box[2]) - self.left), max(1, round(box[3]) - self.top))
         self.pixels = np.asarray(picture.resize(size, Image.Resampling.LANCZOS), np.float32)
@@ -214,7 +229,10 @@ class Layer:
             own = land.filter(ImageFilter.MaxFilter(SHORE)).filter(ImageFilter.GaussianBlur(SHORE)).resize(
                 size, Image.Resampling.BILINEAR)
             self.own = np.asarray(own, np.float32) / 255
-        if land is not None and unit and land.getextrema()[1]:
+        if through is not None:
+            self.cover = np.clip(resized(through, size), 0, 1)
+            self.weight = self.cover * OTHERS
+        elif land is not None and unit and land.getextrema()[1]:
             whole, beyond, near = (resized(a, size) for a in territory(land, unit))
             sea = np.asarray(reach.crop((self.left, self.top, self.left + size[0], self.top + size[1])), np.float32) / 255
             self.cover = np.maximum(whole, beyond * sea)
@@ -348,18 +366,61 @@ def land_of(world, continent_layers, owned):
         mine = np.asarray(own) > 127
         place(sea, ground.zone_sea(base, mine).astype(np.float32), box)
         place(own_land, mine.astype(np.float32), box)
-    return np.maximum(land * (1 - np.clip(sea * 1.5, 0, 1)), own_land)
+    return land * (1 - np.clip(sea * 1.5, 0, 1)), own_land
 
 
-def place(into, piece, box):
-    """Lays a mask `piece` onto `into`, a canvas QUARTER times smaller, at `box` of the canvas, keeping the larger."""
+def place(into, piece, box, alpha=None, factor=QUARTER):
+    """Lays a mask `piece` onto `into`, a canvas `factor` times smaller, at `box` of the canvas: keeping the larger, or,
+    given `alpha` (of the piece's size too), over it as far as that goes."""
     h, w = into.shape
-    left, top = round(box[0] / QUARTER), round(box[1] / QUARTER)
-    size = (max(1, round((box[2] - box[0]) / QUARTER)), max(1, round((box[3] - box[1]) / QUARTER)))
+    left, top = round(box[0] / factor), round(box[1] / factor)
+    size = (max(1, round((box[2] - box[0]) / factor)), max(1, round((box[3] - box[1]) / factor)))
     piece = np.clip(resized(piece, size), 0, 1)
     x0, y0, x1, y1 = max(0, left), max(0, top), min(w, left + size[0]), min(h, top + size[1])
     if x1 > x0 and y1 > y0:
-        into[y0:y1, x0:x1] = np.maximum(into[y0:y1, x0:x1], piece[y0 - top:y1 - top, x0 - left:x1 - left])
+        part, mine = (slice(y0, y1), slice(x0, x1)), (slice(y0 - top, y1 - top), slice(x0 - left, x1 - left))
+        if alpha is None:
+            into[part] = np.maximum(into[part], piece[mine])
+        else:
+            a = np.clip(resized(alpha, size), 0, 1)[mine]
+            into[part] = into[part] * (1 - a) + piece[mine] * a
+
+
+def unzoned(world):
+    """(Gilneas's map, its box on the canvas, its land, how far in from its frame it shows): the last two 0 to 1 over
+    its map."""
+    art = Image.new("RGB", (4 * GRID, 3 * GRID))
+    for i, file_id in enumerate(GILNEAS["files"]):
+        art.paste(Image.open(world.data.texture(file_id)).convert("RGB"), ((i % 4) * GRID, (i // 4) * GRID))
+    art = art.crop((0, 0, 1002, 668))
+    left, top, right, bottom = GILNEAS["box"]
+    box = (left * world.width, top * world.height, right * world.width, bottom * world.height)
+    land = ground.seeded_land(art, GILNEAS["seeds"]).astype(np.float32)
+    return art, box, land, framed(*art.size)
+
+
+def framed(width, height):
+    """How far a map no zone draws shows, 0 to 1 over it, for its frame: gone at its edge and its corners."""
+    across = np.minimum(np.arange(width) + 0.5, width - 0.5 - np.arange(width))
+    down = np.minimum(np.arange(height) + 0.5, height - 0.5 - np.arange(height))
+    start, full = UNZONED_FRAME
+    fade = np.clip((np.minimum.outer(down, across) - start) / (full - start), 0, 1)
+    return (fade * ~np.logical_and.outer(down < UNZONED_KNOT, across < UNZONED_KNOT)).astype(np.float32)
+
+
+def unzoned_layer(art, box, land, frame, own, size):
+    """(the Layer of a map no zone draws, how far it covers the canvas: PIL "L" of `size`). It shows its land and its
+    shallows inside its frame, never the zones' own land (`own`: theirs, 0 to 1 on a canvas QUARTER times smaller)."""
+    off = ndimage.distance_transform_edt(land < 0.5)
+    shallows = np.clip(1 - (off - UNZONED_SHALLOWS[0]) / (UNZONED_SHALLOWS[1] - UNZONED_SHALLOWS[0]), 0, 1)
+    small = (round(box[0] / QUARTER), round(box[1] / QUARTER), round(box[2] / QUARTER), round(box[3] / QUARTER))
+    crop = Image.fromarray(own.astype(np.float32), "F").crop(small).resize(art.size, Image.Resampling.BILINEAR)
+    theirs = ndimage.gaussian_filter(ndimage.grey_dilation(np.asarray(crop), size=2 * TERR_MARGIN + 1), 2)
+    through = shallows * frame * np.clip(1 - theirs * 1.4, 0, 1)
+    covered = np.zeros((size[1], size[0]), np.float32)
+    place(covered, through, box, factor=1)
+    return (Layer(art, box, 0, 1, through=through),
+            Image.fromarray((np.clip(covered, 0, 1) * 255 + 0.5).astype(np.uint8), "L"))
 
 
 def underground(world, far, land, layers, zones):
@@ -409,12 +470,18 @@ def pictures(world):
                 owned.append((zone_box, own, base))
             laid.append((picture, own, zone_box, units[continent]))
     far = shared(world.picture(AZEROTH).resize(size, Image.Resampling.LANCZOS), list(far_layers.values()))[0]
-    land = land_of(world, far_layers, owned)
+    land, own_land = land_of(world, far_layers, owned)
+    art, box, gilneas, frame = unzoned(world)
+    place(land, gilneas, box, alpha=frame)                 # its own outline, where its map is drawn
+    land = np.maximum(land, own_land)
     unit = sum(units.values()) / len(units)
     reach = coastal(land, unit / QUARTER, size)
-    near_layers = [Layer(picture, box, ZONE_EDGE, ZONE_POWER, land=own, reach=reach,
+    gilneas, drawn = unzoned_layer(art, box, gilneas, frame, own_land, size)
+    # A zone's painting of the land round it gives way where Gilneas's map paints that land.
+    zones_reach = ImageChops.multiply(reach, ImageChops.invert(drawn))
+    near_layers = [Layer(picture, box, ZONE_EDGE, ZONE_POWER, land=own, reach=zones_reach,
                          unit=picture.width / ((box[2] - box[0]) / canvas_unit))
-                   for picture, own, box, canvas_unit in laid]
+                   for picture, own, box, canvas_unit in laid] + [gilneas]
     near, land = shared(underground(world, far, land, near_layers, zones), near_layers)
     return far, near, land, continents, zones
 
