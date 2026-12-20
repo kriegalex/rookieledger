@@ -1,6 +1,7 @@
 """The ground of the near map: what shows under the zones' pictures and between them. Nothing is out of focus: land no
 zone's picture paints is the blank parchment of the zones' own maps, cut along the coast, and the sea is the same
-parchment as the zones' maps paint their sea, its colour that of the world's sea. This follows how OpenMap draws the
+parchment as the zones' maps paint their sea, in the colour they paint it near them and the world's further out.
+This follows how OpenMap draws the
 gaps between its zones (its tools/map-preview: gapfill.py and sea.py, MIT, LICENSE-openmap); the art is Blizzard's,
 at its own resolution.
 
@@ -17,10 +18,13 @@ PAPER_GRAIN, SEA_GRAIN = 40, 10     # broad shades would show it repeat
 SEA_STRENGTH = 0.6                  # of the sea's grain: lighter than its map's, for the same reason
 SECOND = (2.618, 0.41, 0.5)         # a second, larger layer of the same parchment: its size, its offset (of a tile),
                                     # its share. The two never line up, so the parchment does not show its tiles repeat
-SEA_VARIATION = 0.35                # how much of the sea's own changes of colour is kept: a third, so it reads as one sea
+SEA_VARIATION = 0.35                # how much of the world's sea's own changes of colour is kept: a third, so it reads
+                                    # as one sea
+PAINTED_OVER = 0.1                  # how much the world's sea counts where a zone paints its own
 SATURATED = 0.42                    # land on a continent's map is more saturated than its sea
 HATCH_STRIPE = 0.012                # how much more a pixel changes down than across where the sea is hatched
 FRAME_BAND = 0.035                  # of a continent's map at each side: its frame, never land
+SEA_GROWTH = 30                     # pixels of a zone's map: how far its open sea is grown back over the hatching
 LAND_PIECE = 300                    # pixels of a continent's map: land smaller than this is a speck
 # The islands only the world's map draws, none of them a zone: points on each one, in its picture's pixels. Their
 # coasts are found from there, as the colours alone do not part them from the sea's washes around them.
@@ -104,6 +108,28 @@ def land_of(picture, owned):
     return np.maximum(soft, keep) * ndimage.gaussian_filter(keep.astype(np.float32), 2)
 
 
+def zone_sea(picture, own):
+    """Where a zone's map, unexplored, shows open sea, as a mask of its size: its parts of little colour (its land is
+    saturated parchment), grown back over the hatching to its coast, never onto its own land (`own`, a mask), and only
+    the stretches that reach its frame, as open sea does: not a lake, nor an inlet inside its land."""
+    rgb = np.dstack([ndimage.gaussian_filter(np.asarray(picture, np.float32)[..., c], 5) for c in range(3)])
+    top, bottom = rgb.max(2), rgb.min(2)
+    pale = (top - bottom) / np.maximum(top, 1e-3) < SATURATED
+    h, w = pale.shape
+    frame = max(8, int(min(h, w) * FRAME_BAND))
+    pale[:frame // 2] = pale[h - frame // 2:] = False                # (its burnt edge is no sea)
+    pale[:, :frame // 2] = pale[:, w - frame // 2:] = False
+    sea = ndimage.binary_dilation(pale, iterations=SEA_GROWTH) & ~ndimage.binary_dilation(own, iterations=2)
+    labels, n = ndimage.label(sea)
+    if not n:
+        return sea
+    edge = np.zeros((h, w), bool)
+    edge[:frame * 2] = edge[h - frame * 2:] = True
+    edge[:, :frame * 2] = edge[:, w - frame * 2:] = True
+    open_sea = np.unique(labels[edge & sea])
+    return np.isin(labels, open_sea[open_sea > 0])
+
+
 def islands(picture, points):
     """Where the islands around `points` are on a map, 0 to 1 per pixel: grown from each point out to its coast (the
     dark ink round it), and no further than ISLAND_REACH."""
@@ -122,18 +148,30 @@ def islands(picture, points):
     return ndimage.gaussian_filter(ndimage.binary_dilation(land, iterations=2).astype(np.float32), 1.5)
 
 
-def sea_field(picture, land):
-    """The sea's colour over a picture (RGB float, its size): its own sea, with its ink, its lettering and its coasts
-    left out and filled from around them, smoothed, and its changes of colour brought closer to its average."""
+def sea_field(picture, land, painted=None):
+    """The sea's colour over a picture (RGB float, its size): its own sea, its changes of colour brought closer to its
+    average, and near the zones the sea they paint, `painted` (their colour, RGB float, and how far they cover, 0 to
+    1, both of the picture's size), so that where a zone's painting ends the sea goes on in its colour. Ink, lettering
+    and coasts are left out and filled from around them, and the whole smoothed."""
     rgb = np.asarray(picture, np.float32)
+    sea = ~ndimage.binary_dilation(land > 0.2, iterations=max(3, picture.width // 200))
+    weight = (sea & ~_ink(rgb)).astype(np.float32)
+    mean = (rgb * weight[..., None]).sum((0, 1)) / max(float(weight.sum()), 1.0)
+    colour = (mean + (rgb - mean) * SEA_VARIATION) * weight[..., None]
+    if painted is not None:
+        theirs, cover = painted
+        # (their sea right up to the coast: it is near the coast that they paint it)
+        mine = (~ndimage.binary_dilation(land > 0.2, iterations=2) & ~_ink(theirs)) * np.clip(cover, 0, 1)
+        weight, colour = weight * (1 - mine) * PAINTED_OVER, colour * ((1 - mine) * PAINTED_OVER)[..., None]
+        weight, colour = weight + mine, colour + theirs * mine[..., None]
+    field = _fill(colour, weight)
+    return np.dstack([ndimage.gaussian_filter(field[..., c], picture.width / 125) for c in range(3)])
+
+
+def _ink(rgb):
+    """Where a picture has dark strokes: lettering, compass lines, the waves' hatching."""
     lum = rgb.mean(2)
-    ink = lum < ndimage.median_filter(lum, 9) - 9
-    near_land = ndimage.binary_dilation(land > 0.2, iterations=max(3, picture.width // 200))
-    weight = (~near_land & ~ndimage.binary_dilation(ink, iterations=2)).astype(np.float32)
-    field = _fill(rgb * weight[..., None], weight)
-    field = np.dstack([ndimage.gaussian_filter(field[..., c], picture.width / 125) for c in range(3)])
-    mean = (field * weight[..., None]).sum((0, 1)) / max(float(weight.sum()), 1.0)
-    return mean + (field - mean) * SEA_VARIATION
+    return ndimage.binary_dilation(lum < ndimage.median_filter(lum, 9) - 9, iterations=2)
 
 
 def _fill(colour, weight):

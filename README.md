@@ -357,14 +357,15 @@ python3 -m http.server 8080 --directory build/site                              
 
 - `build_world.py` needs Pillow, numpy and scipy (`tools/maps/requirements.txt` names the versions CI tests with).
   On one canvas, the world's, it lays each continent's map over the world's map and every zone's map, fully
-  explored, over that, where the game's tables say they are. Where zones overlap, each counts for as much as the
-  place is deep inside its own map. Under the zones' maps and between them lies the ground (`tools/maps/ground.py`,
-  after OpenMap's way of filling its gaps): land as the blank parchment of the zones' maps, cut along the coast the
-  continents' maps draw, and sea as the parchment the zones' maps paint their sea on, in the colour of the world's
-  sea. Nothing is out of focus. The tiles of the far zooms hold the world's map, those of the close zooms the
-  zones', and the page dissolves one into the other as it zooms. The install gives the art in its own language;
-  without `--install` the textures are downloaded, in English, from wago.tools, which refuses more than a hundred or
-  so in a row.
+  explored, over that, where the game's tables say they are. Each zone's map is drawn over its own land and over
+  what it paints round it: where several zones paint the same place, the one whose own land is nearer has it, and a
+  zone's painted sea shows only near a coast. Under the zones' maps and between them lies the ground
+  (`tools/maps/ground.py`, after OpenMap's way of filling its gaps): land as the blank parchment of the zones' maps,
+  cut along the coast the continents' maps draw, and sea as the parchment the zones' maps paint their sea on, in the
+  colour the zones paint it near them and the world's map further out. Nothing is out of focus. The tiles of the far
+  zooms hold the world's map, those of the close zooms the zones', and the page dissolves one into the other as it
+  zooms. The install gives the art in its own language; without `--install` the textures are downloaded, in English,
+  from wago.tools, which refuses more than a hundred or so in a row.
 - The tables (zones, their rectangles, item names) come from wago.tools for the client build named in
   `tools/maps/gamedata.py`, and are kept in the cache folder, `build/cache`, which Git ignores. That folder also
   keeps every monster name read so far (`creatures.<language>.json`): the game empties its own cache when it is

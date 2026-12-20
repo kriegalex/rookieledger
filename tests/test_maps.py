@@ -163,5 +163,54 @@ class Ground(unittest.TestCase):
         self.assertLess(seam, inside * 1.5)
 
 
+class Territory(unittest.TestCase):
+    def test_a_zone_is_whole_on_its_land_and_fades_past_it(self):
+        land = Image.new("L", (300, 200), 0)
+        ImageDraw.Draw(land).rectangle((100, 60, 200, 140), fill=255)
+        whole, beyond, near = build_world.territory(land, 2.0)
+        self.assertAlmostEqual(float(whole[100, 150]), 1.0, places=3)       # its own land
+        self.assertGreater(float(whole[100, 202]), 0.5)                     # fading out past it
+        self.assertEqual(float(whole[100, 210]), 0.0)
+        self.assertAlmostEqual(float(beyond[100, 250]), 1.0, places=3)      # its painting of the rest, in from the frame
+        self.assertEqual(float(beyond[100, 5]), 0.0)                        # never its burnt frame
+        self.assertGreater(near[100, 210], near[100, 250])                  # nearer its own land, the stronger its claim
+        self.assertAlmostEqual(float(near[100, 150]), 1.0, places=3)
+
+    def test_a_zones_sea_shows_only_near_a_coast(self):
+        land = np.zeros((40, 100), np.float32)
+        land[:, :50] = 1
+        reach = np.asarray(build_world.coastal(land, 1.0, (100, 40)))
+        self.assertEqual(reach[20, 20], 255)                                # land
+        self.assertEqual(reach[20, 55], 255)                                # just off the coast
+        self.assertEqual(reach[20, 90], 0)                                  # open sea
+
+    def test_a_zone_keeps_off_the_open_sea_and_a_city_gives_way(self):
+        picture = Image.new("RGB", (300, 200), LAND)
+        land = Image.new("L", (300, 200), 0)
+        ImageDraw.Draw(land).rectangle((60, 40, 160, 160), fill=255)
+        reach = Image.new("L", (300, 200), 255)
+        reach.paste(0, (220, 0, 300, 200))                                  # the open sea, far from any coast
+        zone = build_world.Layer(picture, (0, 0, 300, 200), 0.16, 3, land=land, unit=2.0, reach=reach)
+        self.assertGreater(zone.cover[100, 200], 0.9)                       # its painting of the land round it
+        self.assertEqual(zone.cover[100, 250], 0.0)                         # not the open sea
+        city = build_world.Layer(picture, (0, 0, 300, 200), 0.16, 3, land=Image.new("L", (300, 200), 0), unit=2.0,
+                                 reach=reach)
+        self.assertLess(city.weight[100, 110], zone.weight[100, 110] * 0.05)   # on the zone's own land, the zone's
+        self.assertGreater(city.cover[100, 110], 0.9)
+
+    def test_open_sea_reaches_the_frame_and_a_lake_does_not(self):
+        picture = Image.new("RGB", (400, 300), LAND)
+        pen = ImageDraw.Draw(picture)
+        pen.rectangle((330, 0, 399, 299), fill=SEA)                        # the sea, out to the frame
+        pen.ellipse((135, 135, 165, 165), fill=SEA)                        # a lake
+        own = np.zeros((300, 400), bool)
+        own[100:200, 200:280] = True
+        sea = ground.zone_sea(picture, own)
+        self.assertTrue(sea[150, 380])
+        self.assertTrue(sea[150, 310])                                      # grown back over the hatching to the coast
+        self.assertFalse(sea[150, 150])
+        self.assertFalse(sea[150, 270])                                     # never its own land
+
+
 if __name__ == "__main__":
     unittest.main()
