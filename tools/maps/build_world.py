@@ -8,9 +8,10 @@ rectangle of the one above it. This puts them all on one canvas, the world's, wh
 
 - far out, the world's own picture, with each continent's picture laid over its land;
 - close in, every zone's picture, fully explored, over that. A zone's picture also draws what lies round the zone,
-  as bare paper or with a neighbour's name on it. So where several zones draw the same place, the one whose own
-  land it is has it: a zone's own land is what its explored pieces cover. Elsewhere each counts for as much as the
-  place is deep inside its picture, so that one hands over to the next without a line. A city's map, one with no
+  as bare paper or with a neighbour's name on it. So each picture is drawn, as OpenMap draws it, over its zone's own
+  land (what its explored pieces cover) and, past it, over what it paints round it inside its frame: where several
+  zones paint the same place, the one whose own land is nearer has it, and a zone's painted sea shows only near a
+  coast, not out to its frame with the sea's names and compass roses. A city's map, one with no
   explored pieces of its own, is not laid over the zone it lies inside: it is another kind of drawing. One that
   reaches out of its zone (Orgrimmar, Stormwind) is laid, as its zone's map leaves its place bare. Under the zones'
   pictures and between them lies the ground (ground.py): land as the zones' blank parchment, cut along the coast,
@@ -47,6 +48,14 @@ ZONE_POWER = 3                      # how fast it loses to a neighbour towards i
 CONTINENT_EDGE = 0.12               # the same for a continent's picture over the world's
 FRAME = 0.05                        # of a continent's picture, at each side: its parchment frame
 OTHERS = 0.02                       # how much a zone's picture counts outside the zone's own land, of what it counts on it
+# Where a zone's picture is drawn, as OpenMap draws it: its own land whole, and past it what its picture paints round
+# it, shared with the neighbours' by which one's own land is nearer, its sea only near a coast. A world unit is a
+# pixel of a continent's picture.
+ZONE_FRAME = (16, 36)               # pixels of a zone's picture from its edge: its burnt frame, and where it is whole
+TERR_MARGIN = 8                     # pixels of a zone's picture past its own land where its painting is still whole
+TERR_FRAME = 5                      # world units: how far in from its frame its painting past its own land fades in
+TERR_BLEND = 3                      # world units: how fast a zone's claim falls off away from its own land
+TERR_SEA = (12, 20)                 # world units off the coast where a zone's painted sea is whole and where it is gone
 SHORE = 9                           # pixels of a zone's picture: how far past its explored pieces its own land goes
 ADT = 1600 / 3                      # yards: the side of a square of the game's terrain, which is one minimap tile
 MINIMAP = 0.9                       # how much the minimap covers the zones' pictures at the closest zoom, on land
@@ -190,18 +199,44 @@ class Layer:
     """A picture laid on the canvas at a box, with how far each of its pixels covers what is under it (`cover`) and
     how much it counts against other layers at the same place (`weight`)."""
 
-    def __init__(self, picture, box, edge, power, inside=None, land=None):
+    def __init__(self, picture, box, edge, power, inside=None, land=None, unit=None, reach=None):
+        """land: a zone's own land (PIL "L", the picture's size); with `unit` (its picture's pixels per world unit) and
+        `reach` (PIL "L", the canvas's size: how far a zone's painted sea may show), it is drawn through its
+        territory. A zone with no own land, a city, is drawn with its edges faded."""
         self.left, self.top = round(box[0]), round(box[1])
         size = (max(1, round(box[2]) - self.left), max(1, round(box[3]) - self.top))
         self.pixels = np.asarray(picture.resize(size, Image.Resampling.LANCZOS), np.float32)
-        self.cover = depth(size[0], size[1], edge, 1, inside)
-        self.weight = self.cover ** power
         if land is not None:
-            # Its own land, a little past its shore and soft at the edge; the rest of the picture counts for little.
+            # Its own land a little past its shore, soft at the edge: where the minimap shows at the closest zoom.
             own = land.filter(ImageFilter.MaxFilter(SHORE)).filter(ImageFilter.GaussianBlur(SHORE)).resize(
                 size, Image.Resampling.BILINEAR)
             self.own = np.asarray(own, np.float32) / 255
-            self.weight = self.weight * (OTHERS + (1 - OTHERS) * self.own)
+        if land is not None and unit and land.getextrema()[1]:
+            whole, beyond, near = (resized(a, size) for a in territory(land, unit))
+            sea = np.asarray(reach.crop((self.left, self.top, self.left + size[0], self.top + size[1])), np.float32) / 255
+            self.cover = np.maximum(whole, beyond * sea)
+            self.weight = whole + OTHERS * near * self.cover
+        else:
+            self.cover = depth(size[0], size[1], edge, 1, inside)
+            self.weight = self.cover ** power
+            if reach is not None:
+                # A city: not out to sea either, and it gives way to the zone it lies in where that zone's own land is.
+                self.cover = self.cover * np.asarray(
+                    reach.crop((self.left, self.top, self.left + size[0], self.top + size[1])), np.float32) / 255
+                self.weight = self.weight * OTHERS
+
+    def small(self, colour, cover, factor):
+        """Adds this layer, `factor` times smaller, to a canvas as small: its colour weighted by its cover."""
+        h, w = colour.shape[:2]
+        left, top = self.left // factor, self.top // factor
+        size = (max(1, self.pixels.shape[1] // factor), max(1, self.pixels.shape[0] // factor))
+        pixels = np.dstack([resized(self.pixels[..., c], size) for c in range(3)])
+        mine = np.clip(resized(self.cover, size), 0, 1)
+        x0, y0, x1, y1 = max(0, left), max(0, top), min(w, left + size[0]), min(h, top + size[1])
+        if x1 > x0 and y1 > y0:
+            part = (slice(y0 - top, y1 - top), slice(x0 - left, x1 - left))
+            colour[y0:y1, x0:x1] += pixels[part] * mine[part][..., None]
+            cover[y0:y1, x0:x1] += mine[part]
 
     own = None
 
@@ -221,6 +256,42 @@ class Layer:
             land[theirs] = np.maximum(land[theirs], self.own[mine] * np.minimum(1, self.cover[mine] * 4))
 
 
+def resized(a, size):
+    """A float array resized to `size` (width, height)."""
+    return np.asarray(Image.fromarray(a.astype(np.float32), "F").resize(size, Image.Resampling.BILINEAR))
+
+
+def smooth(t):
+    """0 to 1, eased at both ends."""
+    t = np.clip(t, 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def territory(land, unit):
+    """(whole, beyond, near) over a zone's picture, each 0 to 1 per pixel: where its painting of its own land is whole
+    (its explored pieces, closed and filled, TERR_MARGIN past them, to its frame); where its painting of the rest can
+    show (in from its frame by TERR_FRAME); and how near its own land each pixel is, for sharing with the others.
+    land: its own land (PIL "L"); unit: its picture's pixels per world unit."""
+    own = ndimage.binary_fill_holes(ndimage.binary_closing(np.asarray(land) > 127, iterations=6))
+    h, w = own.shape
+    rows, cols = np.arange(h), np.arange(w)
+    inside = np.minimum.outer(np.minimum(rows, h - 1 - rows), np.minimum(cols, w - 1 - cols)).astype(np.float32)
+    start, full = ZONE_FRAME
+    off = ndimage.distance_transform_edt(~own)
+    whole = smooth(1 - off / TERR_MARGIN) * smooth((inside - start) / (full - start))
+    beyond = smooth((inside - start) / (full - start + TERR_FRAME * unit))
+    near = np.exp(-np.minimum(off / unit, 50) / TERR_BLEND)
+    return whole.astype(np.float32), beyond.astype(np.float32), near.astype(np.float32)
+
+
+def coastal(land, unit, size):
+    """How far a zone's painted sea may show (PIL "L" of `size`): whole up to TERR_SEA[0] world units off the coast,
+    gone by TERR_SEA[1]. land: the ground's land, 0 to 1, on a canvas `unit` pixels a world unit."""
+    off = ndimage.distance_transform_edt(land < 0.5) / unit
+    reach = smooth(1 - (off - TERR_SEA[0]) / (TERR_SEA[1] - TERR_SEA[0]))
+    return Image.fromarray((reach * 255 + 0.5).astype(np.uint8), "L").resize(size, Image.Resampling.BILINEAR)
+
+
 def shared(base, layers):
     """(`base` with the layers over it, the layers' own land on the canvas). Where several layers cover a pixel, each
     is there for its share of their weights together; the base shows through as far as their covers do not add up
@@ -238,12 +309,11 @@ def shared(base, layers):
             Image.fromarray(np.clip(lands * 255 + 0.5, 0, 255).astype(np.uint8), "L"))
 
 
-def underground(world, far, continent_layers, owned, zones):
-    """The ground under the zones' pictures (ground.py): land as the zones' blank parchment, the rest sea. Land is
-    what a continent's own map draws as land, the zones' own land and the islands only the world's map draws.
-    continent_layers: {continent: its Layer on the far picture}. owned: [(box, own land)] of the zones. zones: {zone:
-    (continent, box)}."""
-    size = (world.width, world.height)
+def land_of(world, continent_layers, owned):
+    """Where land is, 0 to 1, on a canvas QUARTER times smaller: what a continent's own map draws as land, the zones'
+    own land and the islands only the world's map draws, less what the zones' own maps show as open sea.
+    continent_layers: {continent: its Layer on the far picture}. owned: [(box, own land, map unexplored)] of the
+    zones."""
     small = (-(-world.width // QUARTER), -(-world.height // QUARTER))
     land = np.asarray(Image.fromarray(ground.islands(world.picture(AZEROTH), ground.WORLD_ISLANDS), "F").resize(
         small, Image.Resampling.BILINEAR))
@@ -253,7 +323,7 @@ def underground(world, far, continent_layers, owned, zones):
         height, width = layer.pixels.shape[:2]
         to_art = lambda x, y: ((x - layer.left) / width * art.width, (y - layer.top) / height * art.height)
         mine = np.zeros((art.height, art.width), bool)
-        for box, own in owned:
+        for box, own, _ in owned:
             (x0, y0), (x1, y1) = to_art(box[0], box[1]), to_art(box[2], box[3])
             x0, y0, x1, y1 = round(x0), round(y0), round(x1), round(y1)
             if x1 - x0 < 2 or y1 - y0 < 2 or x1 <= 0 or y1 <= 0 or x0 >= art.width or y0 >= art.height:
@@ -268,7 +338,36 @@ def underground(world, far, continent_layers, owned, zones):
         piece = np.asarray(Image.fromarray(theirs, "F").resize((w, h), Image.Resampling.BILINEAR))
         X0, Y0, X1, Y1 = max(0, left), max(0, top), min(small[0], left + w), min(small[1], top + h)
         land[Y0:Y1, X0:X1] = np.maximum(land[Y0:Y1, X0:X1], piece[Y0 - top:Y1 - top, X0 - left:X1 - left])
-    field = ground.sea_field(far.resize(small, Image.Resampling.LANCZOS), land)
+    # Where a zone's own map shows open sea it is sea, whatever the continent's coarser map says; its own land is land.
+    sea, own_land = np.zeros_like(land), np.zeros_like(land)
+    for box, own, base in owned:
+        mine = np.asarray(own) > 127
+        place(sea, ground.zone_sea(base, mine).astype(np.float32), box)
+        place(own_land, mine.astype(np.float32), box)
+    return np.maximum(land * (1 - np.clip(sea * 1.5, 0, 1)), own_land)
+
+
+def place(into, piece, box):
+    """Lays a mask `piece` onto `into`, a canvas QUARTER times smaller, at `box` of the canvas, keeping the larger."""
+    h, w = into.shape
+    left, top = round(box[0] / QUARTER), round(box[1] / QUARTER)
+    size = (max(1, round((box[2] - box[0]) / QUARTER)), max(1, round((box[3] - box[1]) / QUARTER)))
+    piece = np.clip(resized(piece, size), 0, 1)
+    x0, y0, x1, y1 = max(0, left), max(0, top), min(w, left + size[0]), min(h, top + size[1])
+    if x1 > x0 and y1 > y0:
+        into[y0:y1, x0:x1] = np.maximum(into[y0:y1, x0:x1], piece[y0 - top:y1 - top, x0 - left:x1 - left])
+
+
+def underground(world, far, land, layers, zones):
+    """The ground under the zones' pictures (ground.py): land as the zones' blank parchment, the rest sea, in the
+    colour the zones paint it near them and the world's further out. land: from land_of. layers: the zones'."""
+    size = (world.width, world.height)
+    small = land.shape[::-1]
+    colour, cover = np.zeros(land.shape + (3,), np.float32), np.zeros(land.shape, np.float32)
+    for layer in layers:
+        layer.small(colour, cover, QUARTER)
+    painted = (colour / np.maximum(cover, 1e-6)[..., None], np.clip(cover, 0, 1))
+    field = ground.sea_field(far.resize(small, Image.Resampling.LANCZOS), land, painted)
     field = Image.fromarray(np.clip(field + 0.5, 0, 255).astype(np.uint8), "RGB").resize(size, Image.Resampling.BICUBIC)
     coast = ground.crisp(Image.fromarray(np.clip(land * 255 + 0.5, 0, 255).astype(np.uint8), "L").resize(
         size, Image.Resampling.BICUBIC))
@@ -282,7 +381,7 @@ def underground(world, far, continent_layers, owned, zones):
 def pictures(world):
     """(the world from far, the world from near, the zones' own land on it, {continent: box}, {zone: (continent, box)})."""
     size = (world.width, world.height)
-    far_layers, near_layers, owned, continents, zones = {}, [], [], {}, {}
+    far_layers, laid, owned, continents, zones, units = {}, [], [], {}, {}, {}
     for continent, game_world in CONTINENTS.items():
         extent = world.rect(continent, game_world)
         box = world.box(game_world, extent)
@@ -291,17 +390,25 @@ def pictures(world):
         # never its frame, which the world's map has around itself already.
         inside = (max(FRAME, (land[0] - box[0]) / (box[2] - box[0])), max(FRAME, (land[1] - box[1]) / (box[3] - box[1])),
                   min(1 - FRAME, (land[2] - box[0]) / (box[2] - box[0])), min(1 - FRAME, (land[3] - box[1]) / (box[3] - box[1])))
-        far_layers[continent] = Layer(world.picture(continent), box, CONTINENT_EDGE, 1, inside)
+        picture = world.picture(continent)
+        far_layers[continent] = Layer(picture, box, CONTINENT_EDGE, 1, inside)
+        units[continent] = (box[2] - box[0]) / picture.width       # canvas pixels per world unit
         rects = {zone: world.rect(zone, game_world) for zone in world.zones(continent)}
         for zone, rect in rects.items():
             zone_box = world.box(game_world, rect)
             zones[zone] = (continent, zone_box)
             picture, own = world.picture(zone, with_land=True)
-            owned.append((zone_box, own))
+            owned.append((zone_box, own, world.picture(zone, explored=False)))
             if not (world.city(zone) and world.inside(zone, rects)):
-                near_layers.append(Layer(picture, zone_box, ZONE_EDGE, ZONE_POWER, land=own))
+                laid.append((picture, own, zone_box, units[continent]))
     far = shared(world.picture(AZEROTH).resize(size, Image.Resampling.LANCZOS), list(far_layers.values()))[0]
-    near, land = shared(underground(world, far, far_layers, owned, zones), near_layers)
+    land = land_of(world, far_layers, owned)
+    unit = sum(units.values()) / len(units)
+    reach = coastal(land, unit / QUARTER, size)
+    near_layers = [Layer(picture, box, ZONE_EDGE, ZONE_POWER, land=own, reach=reach,
+                         unit=picture.width / ((box[2] - box[0]) / canvas_unit))
+                   for picture, own, box, canvas_unit in laid]
+    near, land = shared(underground(world, far, land, near_layers, zones), near_layers)
     return far, near, land, continents, zones
 
 
