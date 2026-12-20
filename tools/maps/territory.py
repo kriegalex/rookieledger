@@ -5,8 +5,8 @@ A zone's picture paints its own land and, inside its frame, the land and sea rou
 their names on it. It shows over its own territory (its land, a little past it, and its own sea off its coasts) and,
 past that, over what it paints round it, where no other zone's own land, city or map of that land is, its sea only
 near a coast. Several zones paint the same land round them: each claims it by how near its own land is, against the
-zones that reach there, and the claims are shared out, so that where one zone's frame ends the next takes over and
-where none reaches the ground shows. Where two zones' own land overlap, the one deeper inside its own has it.
+zones that reach there, and the claims are shared out, none taking more than it can show, so that where one zone's
+painting fades out at its frame the next takes over and where none reaches the ground shows. Where two zones' own land overlap, the one deeper inside its own has it.
 
 A world unit is a pixel of the world's map, which is 1002 of them across. The territories are worked out on a grid
 of the canvas (ground.py's land is on it), then each is brought back to its picture.
@@ -30,8 +30,11 @@ SEA_FEATHER = 90                    # pixels of a zone's picture inside its fram
                                     # painted sea stopping at the frame would be a straight line
 TERR_FRAME = 5                      # world units inside its frame over which its painting past its own land fades in
 TERR_OTHER = 1                      # world units over which that painting gives way to another's own land
+SHARE_ROUNDS = 3                    # times what the zones at a place cannot take is offered again to the others
 TERR_BLEND = 3                      # world units: how fast a zone's claim falls off past the nearest one's
 TERR_SEA = (12, 20)                 # world units off the coast where a zone's painted sea is whole and where it is gone
+ROUND = 0.01                        # how much a zone's painting of the land round it counts against a city's map or a
+                                    # map of land no zone covers at the same place: on its own land it counts whole
 OWN_BLEND = 1                       # world units: where two zones' own land overlap, how fast the deeper one takes over
 FAR = 1e6
 
@@ -111,6 +114,31 @@ def coastal(land, unit):
     return smooth(1 - (off - TERR_SEA[0]) / (TERR_SEA[1] - TERR_SEA[0])).astype(np.float32)
 
 
+def share(laid, avail, claims, shape):
+    """Each zone's share of the land round it, on its window of the grid: by its claim, never more than it can show
+    there (its `avail`), what one cannot take going to the others, and all of them together as much as the most
+    available can show. So a zone whose painting only begins at its frame, the nearest though it is, leaves the
+    place to one that can show it whole, not to the bare ground; and two zones that can each show only part of it
+    are not both drawn, one over the other. (OpenMap shares the claims out as they are: there the ground shows.)"""
+    windows = [entry[1] for entry in laid]
+    most = np.zeros(shape, np.float32)
+    for window, a in zip(windows, avail):
+        if window is not None:
+            most[window[0]] = np.maximum(most[window[0]], a)
+    given = [None if window is None else np.zeros(a.shape, np.float32) for window, a in zip(windows, avail)]
+    for _ in range(SHARE_ROUNDS):
+        held, wanted = np.zeros(shape, np.float32), np.zeros(shape, np.float32)
+        for window, a, claim, mine in zip(windows, avail, claims, given):
+            if window is not None:
+                held[window[0]] += mine
+                wanted[window[0]] += np.where(mine < a - 1e-6, claim, 0)
+        left = np.clip(most - held, 0, None) / np.maximum(wanted, 1e-12)
+        for window, a, claim, mine in zip(windows, avail, claims, given):
+            if window is not None:
+                mine += np.where(mine < a - 1e-6, np.minimum(a - mine, claim * left[window[0]]), 0)
+    return given
+
+
 def territories(zones, others, land, unit, factor):
     """[(cover, weight)] of each zone, over its picture: how far it shows, and how much it counts where it and another
     show at the same place. zones: [Zone]; others: what the land round a zone gives way to besides the zones' own land
@@ -157,15 +185,15 @@ def territories(zones, others, land, unit, factor):
         claim = a * np.exp(-np.clip(dist[piece] - nearest[part], 0, 60) / TERR_BLEND)
         claims.append(claim)
         total[part] += claim
-    shared = np.maximum(total, 1)
+    given = share(laid, avail, claims, shape)
     out = []
-    for zone, (at, window, mine, frame, dist), claim in zip(zones, laid, claims):
+    for zone, (at, window, mine, frame, dist), claim in zip(zones, laid, given):
         beyond = np.zeros(mine.shape, np.float32)
         shore = np.zeros(mine.shape, np.float32)
         sea = np.zeros(mine.shape, np.float32)
         if window is not None:
             part, piece = window
-            beyond[piece] = claim / shared[part] * reach[part]
+            beyond[piece] = claim * reach[part]
             sea[piece] = 1 - np.clip(land[part], 0, 1)
             shore[piece] = smooth(1 - (dist[piece] - SHORE[0]) / (SHORE[1] - SHORE[0])) * sea[piece]
         # Back on its picture: its own land crisp there, the rest at the grid's measure.
@@ -177,6 +205,7 @@ def territories(zones, others, land, unit, factor):
         at_sea = np.clip(resized(sea, zone.size), 0, 1) * (1 - zone.land)
         feather = 1 - at_sea * (1 - smooth(inside / SEA_FEATHER))
         cover = (np.maximum(whole, resized(beyond, zone.size)) * zone.frame * feather).astype(np.float32)
-        weight = (cover * np.exp(np.minimum(deep / OWN_BLEND, 30))).astype(np.float32)
+        ownness = ROUND + (1 - ROUND) * smooth(1 - off / TERR_MARGIN)
+        weight = (cover * ownness * np.exp(np.minimum(deep / OWN_BLEND, 30))).astype(np.float32)
         out.append((cover, weight))
     return out

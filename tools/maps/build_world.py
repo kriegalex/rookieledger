@@ -24,13 +24,15 @@ rectangle of the one above it. This puts them all on one canvas, the world's, wh
 The result is cut into the tiles a web map loads (tiles/<zoom>/<x>/<y>.webp). world.json says where things are: the
 canvas's size and, per continent and zone, its name and its box on the canvas, which is what turns a place of the
 API (a zone and a position in it) into a point of the world. The closest zoom has tiles only where there is land:
-world.json lists them (`deep`).
+world.json lists them (`deep`). Its `version` changes whenever a tile does: the page asks for the tiles under it, so
+that a page which loaded world.json after a build was published does not take that build's tiles from its cache
+for an earlier one's. (The host ignores the query: a page left open across a publication still asks for the new
+tiles under the old version, and a browser can keep them under it for the hour the host lets it.)
 
 A map whose world lies on no continent, Zéphras, is drawn apart, as OpenMap draws it: its own picture, the map as
 the game draws it, at the canvas's scale, cut into its own tiles (tiles/<map>/<zoom>/<x>/<y>.webp) with its minimap
 closest in, and described in world.json under `apart`. Its airships' docks (`docks`) say where each one leaves the
-canvas and where it lands on the map apart, so that the page can take one from the other. Its `version` changes whenever a tile does: the page asks for the tiles under it, so
-that a browser never mixes the tiles of two builds it keeps in its cache.
+canvas and where it lands on the map apart, so that the page can take one from the other.
 
 Needs Pillow, numpy and scipy. The art is Blizzard's; this only arranges it.
 """
@@ -385,7 +387,8 @@ def unzoned_layer(art, box, land, frame, own):
     through = shallows * frame * np.clip(1 - theirs * 1.4, 0, 1)
     covered = np.zeros_like(own, dtype=np.float32)
     place(covered, through, box)
-    return Layer(art, box, 0, 1, through=through), covered
+    # (counting as the zones' painting of the land round them does, which it meets)
+    return Layer(art, box, 0, 1, through=through, weight=through * territory.ROUND), covered
 
 
 def underground(world, far, land, layers, zones):
