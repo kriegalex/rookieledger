@@ -501,7 +501,11 @@ def cut_deep(world, near, land, folder, zoom, places=None, workers=None):
     _DEEP = job
     try:
         with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork")) as pool:
-            return [tile for run in pool.map(_deep_run, runs) for tile in run]
+            try:
+                return [tile for run in pool.map(_deep_run, runs) for tile in run]
+            except BaseException:
+                pool.terminate_workers()      # (the runs already handed out would otherwise go on to the end)
+                raise
     finally:
         _DEEP = None
 
@@ -613,7 +617,8 @@ def docks(world, pixels):
 def unmatched(world):
     """What the game's files no longer agree with of what the build places by hand, as lines to tell: the islands'
     and Gilneas's points off their land, Westfall's stretches off its map or its paper off its land, an airship's
-    path or the zone of its dock gone. Quick, and run before the minutes of the build."""
+    path or the zone of its dock gone. Quick, and run before the minutes of the build. A sanity check: a point moved
+    onto other land, or a short way, goes unseen."""
     wrong = [f"ground.WORLD_ISLANDS: {point} finds no island"
              for point in ground.lost_islands(world.picture(AZEROTH), ground.WORLD_ISLANDS)]
     wrong += [f"GILNEAS seeds: {point} is not on land" for point in ground.off_land(gilneas(world), GILNEAS["seeds"])]
@@ -627,6 +632,8 @@ def unmatched(world):
     for path, zone in AIRSHIPS.items():
         try:
             stops(world, path)
+        except KeyError:                       # (a column of the table renamed: not a path gone)
+            raise
         except LookupError as error:
             wrong.append(f"AIRSHIPS: {error}")
         if zone not in zones:

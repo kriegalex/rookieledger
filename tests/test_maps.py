@@ -532,6 +532,25 @@ class Apart(unittest.TestCase):
             for tile in alone:
                 self.assertEqual((Path(one) / "4" / f"{tile}.webp").read_bytes(), (Path(two) / "4" / f"{tile}.webp").read_bytes())
 
+    def test_an_empty_picture_has_no_closest_zoom(self):
+        world = self.world()
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(build_world.cut_deep(world, Image.new("RGB", (0, 10)), Image.new("L", (0, 10)), Path(folder),
+                                                  4, {2991: lambda px, py: (px, py)}, workers=3), [])
+
+    def test_a_run_that_fails_fails_the_closest_zoom(self):
+        world = self.world()
+        picture, _, yards, _ = build_world.apart(world, 2521, 2991)
+        land = Image.new("L", picture.size, 255)
+        real = build_world._deep_columns
+        def failing(job, columns):
+            if 0 in columns:
+                raise OSError("a full disk")
+            return real(job, columns)
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(build_world.os, "cpu_count", lambda: 8), \
+                mock.patch.object(build_world, "_deep_columns", failing), self.assertRaises(OSError):
+            build_world.cut_deep(world, picture, land, Path(folder), 4, {2991: yards}, workers=3)
+
     def test_its_picture_is_drawn_at_the_canvass_scale_north_up(self):
         world = self.world()
         picture, land, yards, pixel = build_world.apart(world, 2521, 2991)
@@ -754,6 +773,53 @@ class Build(unittest.TestCase):
     def test_without_an_install_textures_are_kept_under_the_tables_build(self):
         with tempfile.TemporaryDirectory() as folder:
             self.assertEqual(gamedata.GameData(folder, build="1.2.3.4").textures, Path(folder) / "blp-1.2.3.4")
+
+    def test_a_texture_written_halfway_leaves_no_piece(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "1.blp"
+            with mock.patch.object(Path, "replace", side_effect=OSError("stopped")), self.assertRaises(OSError):
+                gamedata._write(path, b"data")
+            self.assertEqual(list(Path(folder).iterdir()), [])
+
+
+class Unmatched(unittest.TestCase):
+    """What the build places by hand, against stand-ins for the game's files that agree with it."""
+
+    def world(self, nodes=None):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        tile = Path(folder.name) / "tile.png"
+        Image.new("RGB", (build_world.GRID, build_world.GRID), LAND).save(tile)    # Gilneas's map, land all over
+        islands = drawn((1002, 668), [(x - 8, y - 8, x + 8, y + 8) for x, y in ground.WORLD_ISLANDS])
+        westfall = Image.new("RGB", (1002, 668), LAND)
+        node = lambda path, world, delay: {"PathID": str(path), "ContinentID": str(world), "Loc_0": "0", "Loc_1": "0",
+                                           "Delay": str(delay)}
+        rows = nodes if nodes is not None else [node(path, w, 10) for path in build_world.AIRSHIPS for w in (1, 2991)]
+        world = mock.Mock()
+        world.picture = lambda ui_map, explored=True: islands if ui_map == build_world.AZEROTH else westfall
+        docks = sorted(build_world.AIRSHIPS.values())
+        world.zones = lambda continent: docks if continent == 1414 else []
+        world.data.texture = lambda file_id: tile
+        world.data.table = lambda name: rows
+        return world
+
+    def test_files_that_agree_raise_nothing(self):
+        self.assertEqual(build_world.unmatched(self.world()), [])
+
+    def test_each_thing_that_no_longer_agrees_is_named(self):
+        world = self.world()
+        with mock.patch.object(ground, "WORLD_ISLANDS", ground.WORLD_ISLANDS + ((40, 300),)), \
+                mock.patch.object(build_world, "AIRSHIPS", {**build_world.AIRSHIPS, 1: 1416, 11457: 99999}), \
+                mock.patch.object(ground, "SEA_PATCH", (600, 30, 700, 140)):
+            wrong = build_world.unmatched(world)
+        self.assertEqual(len(wrong), 4, wrong)
+        for name in ("ground.WORLD_ISLANDS: (40, 300)", "ground.SEA_PATCH", "AIRSHIPS: airship path 1",
+                     "zone 99999"):
+            self.assertTrue(any(name in line for line in wrong), name)
+
+    def test_a_table_whose_columns_changed_is_not_taken_for_a_path_gone(self):
+        with self.assertRaises(KeyError):
+            build_world.unmatched(self.world(nodes=[{"PathID": "11398"}]))
 
 
 if __name__ == "__main__":

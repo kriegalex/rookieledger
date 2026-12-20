@@ -25,8 +25,8 @@ class GameData:
             installed = install_build(install, product)
             textures = f"blp-{installed}-{locale}"
             if installed != build:
-                print(f"The install is build {installed}, the tables are read for {build} "
-                      "(gamedata.BUILD): a zone or map changed since would be misplaced or missing.", file=sys.stderr)
+                print(f"The install is build {installed}, the tables are read for {build} (gamedata.BUILD): a zone or "
+                      "map changed between the two would be misplaced or missing.", file=sys.stderr)
         self.textures = self.cache / textures
         (self.cache / "db2").mkdir(parents=True, exist_ok=True)
         self.textures.mkdir(parents=True, exist_ok=True)
