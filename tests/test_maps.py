@@ -251,7 +251,7 @@ class Territory(unittest.TestCase):
         reach = territory.coastal(land, 2.0)
         self.assertEqual(reach[20, 20], 1.0)                               # land
         self.assertEqual(reach[20, 55], 1.0)                               # just off the coast
-        self.assertTrue(0.3 < reach[20, 80] < 0.95)                        # 15 world units off it: fading
+        self.assertTrue(0.3 < reach[20, 80] < 0.95)                        # 15.5 world units off it: fading
         self.assertEqual(reach[20, 95], 0.0)                               # open sea
 
     def test_where_one_zones_frame_ends_the_next_takes_over(self):
@@ -608,8 +608,10 @@ class Placing(unittest.TestCase):
         into[30:40, 30:40] = 0.5
         build_world.place(into, np.ones((20, 40), np.float32), (40, 20, 80, 40), factor=2)
         self.assertAlmostEqual(float(into[15, 30]), 1.0)                       # (it covers 20 to 40 across, 10 to 20 down)
-        for row, column in ((5, 30), (25, 30), (15, 15), (15, 45)):            # above it, below, west and east
+        for row, column in ((9, 30), (20, 30), (15, 19), (15, 40)):            # just above it, below, west and east
             self.assertEqual(into[row, column], 0.0)
+        for row, column in ((10, 30), (19, 30), (15, 20), (15, 39)):           # its own edges
+            self.assertAlmostEqual(float(into[row, column]), 1.0)
         build_world.place(into, np.zeros((40, 40), np.float32), (120, 120, 160, 160), np.full((40, 40), 0.5), factor=4)
         self.assertAlmostEqual(float(into[35, 35]), 0.25)                      # over it as far as its alpha goes
 
@@ -649,7 +651,7 @@ class Cutting(unittest.TestCase):
             count = lambda zoom: len(list((Path(folder) / str(zoom)).rglob("*.webp")))
             self.assertEqual([count(z) for z in range(6)], [1, 2, 3, 5, 10, 40])
             colour = lambda zoom: Image.open(Path(folder) / str(zoom) / "0" / "0.webp").convert("RGB").getpixel((5, 5))
-            # Zoom 5 is 5000 pixels wide, at least NEAR: the near picture; zoom 1, 312: the far one; zoom 4, 2500,
+            # Zoom 5 is 5000 pixels wide, at least NEAR: the near picture; zoom 1, 313: the far one; zoom 4, 2500,
             # between FAR and NEAR: both.
             self.assertLessEqual(build_world.NEAR, 5000)
             self.assertTrue(build_world.FAR < 2500 < build_world.NEAR)
@@ -687,15 +689,19 @@ class Coast(unittest.TestCase):
 
     def test_its_painted_sea_fades_in_from_its_frame_and_its_land_does_not(self):
         zone, land = coast_zone((10, 50), unit=8.0)
-        land[:, 200:300] = 1                                                   # the coast 98 pixels inside its frame
+        land[:, 200:300] = 1                                                   # the coast 99 pixels inside its frame
         (cover, _), = territory.territories([zone], np.zeros(land.shape, np.float32), land, 8.0, 1)
         # At sea, all of it near enough the coast (at most 11.5 world units off it), the cover rises with how far
-        # inside the frame: at 38 pixels, as much as SEA_FEATHER lets through.
-        self.assertAlmostEqual(float(cover[120, 360]), float(territory.smooth(38 / territory.SEA_FEATHER)), delta=0.03)
+        # inside the frame: at 38 pixels, as much as SEA_FEATHER (90 pixels) lets through, smooth(38 / 90).
+        self.assertAlmostEqual(float(cover[120, 360]), 0.384, delta=0.03)
         self.assertLess(cover[120, 390], cover[120, 375])
         self.assertLess(cover[120, 375], cover[120, 360])
         self.assertLess(cover[120, 360], cover[120, 330])
-        self.assertGreater(cover[120, 40], 0.99)                               # as far inside it, on its land
+        self.assertGreater(cover[120, 39], 0.99)                               # as far inside it, on land
+        # Its own land does not fade in so, even where the grid has sea.
+        zone, _ = coast_zone((340, 390), unit=8.0)
+        (cover, _), = territory.territories([zone], np.zeros(land.shape, np.float32), land, 8.0, 1)
+        self.assertGreater(cover[120, 360], 0.99)
 
 
 class Shores(unittest.TestCase):
