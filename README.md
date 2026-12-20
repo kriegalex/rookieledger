@@ -370,13 +370,13 @@ python3 -m http.server 8080 --directory build/site                              
   the zones' maps paint their sea on, in the colour the zones paint it near them and the world's map further out.
   Nothing is out of focus. The tiles of the far zooms hold the world's map, those of the close zooms the zones', and
   the page dissolves one into the other as it zooms. world.json also says, on a grid of 16-pixel cells, which zone
-  each place is: a city's inside its map's box, less the edge, elsewhere the zone whose map shows most there. That is
-  the zone the page names under the pointer, and at sea, where no map shows, the zone whose box the pointer is nearest
-  the middle of. On a border between two zones it can be the neighbour of the zone the game puts the place in.
-  Zéphras, whose world is on no continent, is drawn apart: its map at the canvas's scale in `tiles/2521/`, with its
-  minimap closest in where that minimap shows ground, and world.json describes it under `apart` and its airships' two
-  ends under `docks`. The install gives the art in its own language; without `--install` the textures are downloaded,
-  in English, from wago.tools, which refuses more than a hundred or so in a row.
+  each place is: a city's inside its map's box less a sixth of its shorter side all round, elsewhere the zone whose
+  map shows most there. That is the zone the page names under the pointer, and at sea, where no map shows, the zone
+  whose box the pointer is nearest the middle of. On a border between two zones it can be the neighbour of the zone
+  the game puts the place in. Zéphras, whose world is on no continent, is drawn apart: its map at the canvas's scale
+  in `tiles/2521/`, with its minimap closest in where that minimap shows ground, and world.json describes it under
+  `apart` and its airships' two ends under `docks`. The install gives the art in its own language; without `--install`
+  the textures are downloaded, in English, from wago.tools, which refuses more than a hundred or so in a row.
 - The tables (zones, their rectangles, item names) come from wago.tools for the client build named in
   `tools/maps/gamedata.py`, and are kept in the cache folder, `build/cache`, which Git ignores. The textures are
   kept there too, per client build: `blp-<build>-<language>` for the install's build, `blp-<build>` for the
