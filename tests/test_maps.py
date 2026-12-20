@@ -400,11 +400,6 @@ class Unzoned(unittest.TestCase):
         self.assertAlmostEqual(float(into[3, 6]), 1.0)
         self.assertAlmostEqual(float(into[9, 9]), 0.5)                      # past it
 
-
-if __name__ == "__main__":
-    unittest.main()
-
-
 class Apart(unittest.TestCase):
     """Zéphras, drawn apart from the canvas, and the airships that reach it."""
 
@@ -427,16 +422,21 @@ class Apart(unittest.TestCase):
     def world(self):
         world = build_world.World(self.tables())
         world.tiles[200] = []                     # its picture blank: what is tested is where it goes
-        # One square of its minimap, column 26 and row 26 (x and y from 3200 down to 2667 yards), ground on its west
-        # half and the void, black, on its east half.
-        square = Image.new("L", (64, 64), 120)
-        square.paste(0, (32, 0, 64, 64))
+        # Squares of its minimap, on row 26 (x from 3200 down to 2667 yards): column 22 (y from 5333 to 4800), which
+        # lies partly west of the isle's picture, column 23 (y from 4800 to 4267), each showing the void, black, on
+        # its west half and ground, dark, on its east half, and column 24, which the game's files do not have.
+        square = Image.new("RGB", (64, 64), (130, 40, 40))
+        square.paste((0, 0, 0), (0, 0, 32, 64))
         self.folder = tempfile.TemporaryDirectory()
         path = Path(self.folder.name) / "square.png"
         square.save(path)
-        world.minimap = lambda game_world: {(26, 26): 7} if game_world == 2991 else {}
-        world.data.texture = lambda file_id: path
+        world.minimap = lambda game_world: {(22, 26): 7, (23, 26): 8, (24, 26): 9} if game_world == 2991 else {}
+        world.data.texture = lambda file_id: self.refuse(file_id) or path
         return world
+
+    def refuse(self, file_id):
+        if file_id == 9:                          # a square the game's files do not have
+            raise LookupError(file_id)
 
     def tearDown(self):
         if hasattr(self, "folder"):
@@ -445,11 +445,30 @@ class Apart(unittest.TestCase):
     def test_its_land_is_where_its_minimap_shows_ground(self):
         world = self.world()
         _, land, _, pixel = build_world.apart(world, 2521, 2991)
-        (left, top), (right, bottom) = pixel(3200, 3200), pixel(1600 / 3 * 5, 1600 / 3 * 5)
-        middle = (top + bottom) / 2
-        self.assertGreater(land.getpixel((round(left + (right - left) * 0.25), round(middle))), 250)
-        self.assertLess(land.getpixel((round(left + (right - left) * 0.75), round(middle))), 5)    # the void
-        self.assertEqual(land.getpixel((round(left) - 20, round(middle))), 0)                    # no square there
+        across = lambda y: round(pixel(3000, y)[0])
+        down = round(pixel(2933, 0)[1])                                     # the middle of row 26
+        self.assertGreater(land.getpixel((across(4900), down)), 250)        # column 22's ground, its void off the picture
+        self.assertLess(land.getpixel((across(4650), down)), 5)             # column 23's void
+        self.assertGreater(land.getpixel((across(4400), down)), 250)        # its ground
+        self.assertEqual(land.getpixel((across(4000), down)), 0)            # column 24: refused, left out
+        self.assertEqual(land.getpixel((across(4900), round(pixel(4500, 0)[1]))), 0)   # no row 25 there
+
+    def test_without_an_install_its_minimap_is_not_read(self):
+        world = self.world()
+        world.minimap = None                      # (would fail if called)
+        self.assertIsNone(build_world.apart(world, 2521, 2991, with_ground=False)[1])
+
+    def test_its_closest_zoom_lays_its_minimap_where_its_squares_are(self):
+        world = self.world()
+        picture, land, yards, pixel = build_world.apart(world, 2521, 2991)
+        with tempfile.TemporaryDirectory() as folder:
+            written = build_world.cut_deep(world, picture, land, Path(folder), 4, {2991: yards})
+            x, y = round(pixel(2933, 4400)[0]), round(pixel(2933, 4400)[1])   # column 23's ground
+            half = build_world.TILE // 2
+            self.assertIn(f"{x // half}/{y // half}", written)
+            tile = Image.open(Path(folder) / "4" / str(x // half) / f"{y // half}.webp").convert("RGB")
+            red, green, _ = tile.getpixel(((x % half) * 2, (y % half) * 2))
+            self.assertGreater(red - green, 60)                             # the minimap's colour, over the blank picture
 
     def test_its_picture_is_drawn_at_the_canvass_scale_north_up(self):
         world = self.world()
@@ -471,3 +490,6 @@ class Apart(unittest.TestCase):
         self.assertEqual(ends[1]["world"], world.box(1, (-2000, 0, -2000, 0))[:2])
         self.assertEqual({end["apart"] for end in ends}, {2521})
         self.assertEqual([end["zone"] for end in ends], [1416, 1412])
+
+if __name__ == "__main__":
+    unittest.main()

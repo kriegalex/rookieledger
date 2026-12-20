@@ -261,7 +261,6 @@ function draw() {
     drawTiles(coarse + 1);
     ctx.globalAlpha = 1;
   }
-  for (const dock of sheet.docks) airship(...screen(dock));
   const radius = Math.round(2 * Math.max(3.5, Math.min(7, 4.5 + Math.log2(view.scale) * 1.2))) / 2;
   const dx = w / 2 - view.x * view.scale, dy = h / 2 - view.y * view.scale;
   for (const mark of marked()) {
@@ -273,6 +272,7 @@ function draw() {
       !mark.n && mark.kinds.length > 1);
   }
   // The pin whose detail is open, over the others and larger, also where a mark stands for it and its neighbours.
+  for (const dock of sheet.docks) airship(...screen(dock));   // over the pins: a click there takes the airship
   if (chosen && shown(chosen)) paint(ctx, chosen.layer, ...screen(chosen), radius + 3, true, chosen.kinds.length > 1);
   float();
 }
@@ -419,8 +419,9 @@ function show(id, to) {
     sheet.left = { ...view };
     sheet = sheets[id];
     marks.clear();
-    glide = null;
+    count();
   }
+  glide = null;
   view = clamp(to || sheet.left || { x: sheet.size[0] / 2, y: sheet.size[1] / 2, scale: 0 });
   remember();
   schedule();
@@ -675,7 +676,11 @@ async function open(pin, kind) {
 function pick(event) {
   const [px, py] = at(event);
   const dock = dockAt(px, py);
-  if (dock) { take(dock); return; }
+  if (dock) {
+    take(dock);
+    hover(event);                     // (what is under the pointer now, on the other map)
+    return;
+  }
   const pin = nearest(px, py, 10);
   // A mark of several is approached, until its places come apart: at the closest every place is its own pin.
   if (pin && pin.n) zoomAt(2, px, py);
@@ -693,10 +698,11 @@ $("close").addEventListener("click", closeDetail);
 
 // --- filters --------------------------------------------------------------------------------------------------
 
+// The legend counts the places of the map shown.
 function count() {
   const totals = { mining: 0, herbalism: 0, creature: 0 };
   for (const pin of pins) {
-    if (found(pin)) totals[pin.layer]++;
+    if (pin.sheet === sheet.id && found(pin)) totals[pin.layer]++;
   }
   for (const [layer, n] of Object.entries(totals)) $("n-" + layer).textContent = n;
 }
@@ -870,7 +876,7 @@ function recalled() {
   const parts = location.hash.slice(1).split("/");
   const id = parts.length === 4 ? parts.shift() : "";
   const [x, y, scale] = parts.map(Number);
-  if (parts.length !== 3 || !sheets[id] || ![x, y, scale].every(Number.isFinite) || scale <= 0) return false;
+  if (parts.length !== 3 || !Object.hasOwn(sheets, id) || ![x, y, scale].every(Number.isFinite) || scale <= 0) return false;
   sheet = sheets[id];
   view = clamp({ x, y, scale });
   return true;
