@@ -797,6 +797,7 @@ class Owners(unittest.TestCase):
         self.assertEqual(int(who[5, 2]), 1415)                                   # west's: the first of two as much
         self.assertEqual(int(who[5, 6]), 1414)                                   # east's, counting more
         self.assertEqual(int(who[5, 9]), 1414)                                   # east covers just over COVERED
+        self.assertEqual(int(who[5, 10]), 1415)                                  # ... and just under it
         self.assertEqual(int(who[5, 11]), 1415)                                  # east covers less than COVERED
         self.assertEqual(int(who[5, 15]), 0)                                     # no one's
         self.assertEqual(int(who[0, 18]), 1417)                                  # a picture partly off the canvas
@@ -806,18 +807,18 @@ class Owners(unittest.TestCase):
     def test_a_city_has_its_box_less_its_edge_whoever_counts_more_there(self):
         ones = np.ones((40, 80), np.float32)
         zone = build_world.Layer(Image.new("RGB", (80, 40)), (0, 0, 80, 40), 0, 1, through=ones, weight=ones * 9)
-        box = (20, 4, 70, 29)                                                    # a margin of 0.16 * 25 = 4 pixels
+        box = (21, 5, 71, 30)                                                    # a margin of 0.16 * 25 = 4 pixels
         who = build_world.owners([(1426, zone)], (10, 20), {1455: box})
         self.assertEqual(build_world.CITY_EDGE, 0.16)
-        self.assertEqual(int(who[5, 15]), 1455)
-        self.assertEqual(int(who[2, 6]), 1455)                                   # (from pixel 24 and row 8 in)
-        self.assertEqual(int(who[2, 5]), 1426)
-        self.assertEqual(int(who[1, 6]), 1426)
-        self.assertEqual(int(who[5, 16]), 1426)                                  # (to pixel 66 and row 25: a cell
-        self.assertEqual(int(who[6, 15]), 1426)                                  # only partly inside is the zone's)
+        city = np.zeros((10, 20), bool)
+        city[3:6, 7:16] = True                                                   # from pixel 25 and row 9 in, to
+        np.testing.assert_array_equal(who == 1455, city)                         # pixel 67 and row 26: a cell only
+        self.assertTrue((who[~city] == 1426).all())                              # partly inside is the zone's
         off = build_world.owners([], (10, 20), {1456: (-30, -30, 30, 30)})      # (one running off the canvas)
         self.assertEqual(int(off[0, 0]), 1456)
         self.assertEqual(int(off[9, 19]), 0)
+        for gone in ((-100, -100, -10, -10), (-100, 0, 5, 50), (0, -100, 50, 5)):   # its inside off it: nowhere
+            self.assertFalse(build_world.owners([], (10, 20), {1457: gone}).any())
 
     def test_world_json_gives_each_row_as_its_runs_taken_near_the_cells_middle(self):
         who = np.zeros((12, 12), np.int32)

@@ -509,7 +509,8 @@ def owners(drawn, shape, cities, factor=QUARTER):
     for zone, (left, top, right, bottom) in cities.items():
         margin = CITY_EDGE * min(right - left, bottom - top)
         x0, y0 = max(0, math.ceil((left + margin) / factor)), max(0, math.ceil((top + margin) / factor))
-        who[y0:math.floor((bottom - margin) / factor), x0:math.floor((right - margin) / factor)] = zone
+        x1, y1 = max(0, math.floor((right - margin) / factor)), max(0, math.floor((bottom - margin) / factor))
+        who[y0:y1, x0:x1] = zone                     # (an end left of or above the canvas: nothing, not from its end)
     return who
 
 
@@ -518,7 +519,7 @@ def owner_rows(who, cell, factor=QUARTER):
     middle, or as near as the canvas reaches for a cell it ends inside: per row, the zones along it and how many
     cells each holds, [zone, cells, zone, cells, ...]."""
     if cell % factor:
-        raise ValueError(f"a cell of {cell} pixels is no whole number of the grid's {factor}")
+        raise ValueError(f"a cell of {cell} pixels is not a multiple of the grid's cell of {factor} pixels")
     step = cell // factor
     taken = lambda n: np.minimum(np.arange(-(-n // step)) * step + step // 2, n - 1)
     rows = []
@@ -740,6 +741,7 @@ def main():
     if wrong:
         sys.exit("The game's files no longer agree with what tools/maps places by hand:\n  " + "\n  ".join(wrong))
     far, near, land, continents, zones, owner = pictures(world)
+    owner_runs = owner_rows(owner, OWNER_CELL)             # (before the tiles, which take most of the time)
     args.out.mkdir(parents=True, exist_ok=True)
     top = cut(far, near, args.out / "tiles")
     # The minimap is read from an install only: from the mirror its thousands of squares would be refused.
@@ -759,7 +761,7 @@ def main():
         "max_zoom": top, "deep": deep,
         "continents": {c: {"name": world.maps[c]["Name_lang"], "box": rounded(box)} for c, box in continents.items()},
         "zones": {z: {"name": world.maps[z]["Name_lang"], "continent": c, "box": rounded(box)} for z, (c, box) in zones.items()},
-        "owners": {"cell": OWNER_CELL, "rows": owner_rows(owner, OWNER_CELL)},
+        "owners": {"cell": OWNER_CELL, "rows": owner_runs},
         "apart": maps_apart,
         "docks": [{**end, "world": rounded(end["world"]), "at": rounded(end["at"])} for end in docks(world, pixels)]}
     (args.out / "world.json").write_text(json.dumps(described, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

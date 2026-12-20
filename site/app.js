@@ -84,8 +84,8 @@ function zoneOf(map) {
 }
 
 // The zone under a point of the picture shown, and the position in it: the zone world.json's grid gives the point
-// to, the one whose picture shows most there; where it gives it to none (out at sea, or a map with no grid), of the
-// zones whose boxes hold the point, the one it is nearest the middle of.
+// to (the city it is in, or the zone whose picture shows most there); where it gives it to none (out at sea, or a map
+// with no grid), of the zones whose boxes hold the point, the one it is nearest the middle of.
 function zoneAt(x, y) {
   const id = ownerAt(x, y);
   const owner = sheet.zones[id];
