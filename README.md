@@ -52,14 +52,18 @@ them up. Under another loot method and in a raid, nothing is counted.
 
 While you are in a group the addon also keeps a log of what the game tells it of loot there, beside the record in
 the same saved file: counting in groups was worked out from it, and counting under the other loot methods will be.
-The site keeps it apart from the records, for 90 days, and makes nothing it serves from it. A line of the log is a
-time and one thing the game told the addon:
+Alone or in a group, it also writes every Fishing cast into that log: the record does not count fishing yet, and
+what it will count is to be worked out from these lines. The site keeps the log apart from the records, for 90
+days, and makes nothing it serves from it. A line of the log is a time and one thing the game told the addon:
 
 - the size of the group, its loot method and threshold, the kind of instance and the map it is on;
 - a monster's death, who the game named as its killer and whether the corpse was yours to open;
 - what a loot window held, slot by slot, and what your coin grew by once it closed;
 - a roll that started, its item, and the monsters that had just died;
-- that someone received an item or coin, as the chat says it: the item's number or the amount.
+- that someone received an item or coin, as the chat says it: the item's number or the amount;
+- a Fishing cast, once it ended: where you stood and which way you faced, your Fishing skill and whether the catch
+  raised it, the numbers of your pole, its lure and your buffs, the realm's hour, and what the catch held or how the
+  cast ended (the fish got away, the bobber was clicked too early, or nothing bit).
 
 A member is written as "me", "party2" or "other", never by name, and of a chat line no text is kept. A corpse is
 written as the creature's number and a fingerprint of the game's name for it, without the realm and the time of
@@ -181,7 +185,7 @@ block unsigned programs with no bypass.
 - Until your token is registered, it asks "is this token known?" at most once every 30 minutes and sends nothing else.
 - Once registered, it sends the addon's account-wide saved file
   (`WTF/Account/<account>/SavedVariables/RookieLedger.lua`) when its content has changed, with the token. That file
-  holds the record described above, gathering places included, and the log of groups. The per-character file of the same name, one folder
+  holds the record described above, gathering places included, and the log of groups and fishing. The per-character file of the same name, one folder
   deeper, is not read.
 - On Windows it also asks the site whether it is up, without the token, when it looks at the saved files and
   nothing else was sent for 10 minutes: the window shows the answer.
@@ -445,8 +449,9 @@ packager fetches them into the zip, each at the version `externals` names in `.p
 kills, corpses and loot windows, with the number of cases behind each statement. Read it before changing what the
 addon takes a loot window for.
 
-The log of groups is written by `addon/RookieLedger/Group.lua` and read by `group_lines` in
-`server/ledger_common.py`; `ledger_admin.py group-log` prints what the site holds of it.
+The log of groups is written by `addon/RookieLedger/Group.lua`, its lines about fishing (`F`) by
+`addon/RookieLedger/Fish.lua`, and read by `group_lines` in `server/ledger_common.py`; `ledger_admin.py group-log`
+prints what the site holds of it.
 
 A change to the record shape goes into `addon/RookieLedger/Record.lua`, `server/ledger_common.py` (`check_record`)
 and both tests together. What the read API serves is made in `server/ledger_api.py` from one table of routes, which

@@ -507,6 +507,7 @@ local function Place()
     end
     return map, math.floor(x * 1000 + 0.5), math.floor(y * 1000 + 0.5)
 end
+Scan.Place = Place
 
 -- The game's id of the vein or herb the open loot window comes from, or nil: the window must name a world object
 -- (not a corpse, not an item) as the source of what it holds.
@@ -1046,6 +1047,10 @@ function Scan.Init()
             if pending and not pending.loot then
                 LootOpened(pending)
                 ResolveDisenchant()
+            elseif ns.Plain(ns.Try(IsFishingLoot)) == true then
+                -- A catch, whose window names the bobber as a world object: neither a vein nor a corpse, though a
+                -- gathering or a skinning cast may still be waiting for its window. Fish.lua writes it down.
+                lootRead = true
             elseif gather and GatherLoot() then
                 lootRead = true
             elseif not lootRead and not pending and (ns.Try(GetNumLootItems) or 0) > 0 then

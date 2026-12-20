@@ -7,7 +7,7 @@
 local ADDON_DIR, OUT = arg[1], arg[2]
 -- The data addon the sync app writes, made from the read API's example (companion/figures_test.go checks it).
 local FIGURES = (arg[0]:match("^(.*)[/\\]") or ".") .. "/fixtures/RookieLedger_Data/Data.lua"
-local FILES = { "Core.lua", "Record.lua", "Scan.lua", "Group.lua", "Figures.lua", "Tooltip.lua", "UI.lua" }
+local FILES = { "Core.lua", "Record.lua", "Scan.lua", "Group.lua", "Fish.lua", "Figures.lua", "Tooltip.lua", "UI.lua" }
 
 local clock = 0
 local timers = {}
@@ -194,7 +194,7 @@ local function newClient(name)
     end
     env.C_ChatInfo = { RegisterAddonMessagePrefix = sends, SendAddonMessage = sends }
     env.SendAddonMessage, env.SendChatMessage = sends, sends
-    env.GetProfessions = function() return 1, 2 end
+    env.GetProfessions = function() return 1, 2, nil, c.profs[4] and 4 or nil end   -- the fourth is Fishing
     env.GetProfessionInfo = function(index)
         local p = c.profs[index]
         if p then
@@ -268,8 +268,22 @@ local function newClient(name)
             end
         end,
     }
+    -- Fishing: c.fishing while a fishing window is open; c.pole, c.lure (an enchantment) and c.buffs (spell ids).
+    env.IsFishingLoot = function() return c.fishing == true end
+    env.GetGameTime = function() return 18, 5 end
+    env.GetPlayerFacing = function() return 1.234 end
+    env.GetInventoryItemID = function(_, slot) return slot == 16 and c.pole or nil end
+    env.GetWeaponEnchantInfo = function()
+        if c.lure then return true, 600000, 0, c.lure end
+        return false, nil, nil, nil
+    end
+    env.UnitBuff = function(_, i)
+        local spell = c.buffs and c.buffs[i]
+        if spell then return "Bien reposé", 1, 0, nil, 0, 0, "player", false, false, spell end
+    end
+    env.ERR_FISH_ESCAPED, env.ERR_FISH_NOT_HOOKED = "Le poisson s'est échappé !", "Aucun poisson n'a mordu à l'hameçon."
     env.C_Spell = { GetSpellName = function(id)
-        return ({ [2575] = "Minage", [2576] = "Minage", [2366] = "Cueillette", [3570] = "Cueillette", [585] = "Châtiment",
+        return ({ [7620] = "Pêche", [999001] = "Pêche", [2575] = "Minage", [2576] = "Minage", [2366] = "Cueillette", [3570] = "Cueillette", [585] = "Châtiment",
             [8613] = "Dépeçage", [8617] = "Dépeçage", [921] = "Vol à la tire" })[id]
     end }
     env.C_Map = {
@@ -1254,6 +1268,169 @@ end
 A.grouped, A.party, A.lootSource = false, nil, nil
 check("a full log lets its oldest lines go and still counts them", #glog().l <= 4000 and #glog().l > 3000
     and glog().n == written + 4 + 4100 and gline():match(" R LOOT_SLOT_CLEARED 4100$"), #glog().l)
+
+-- Fishing ------------------------------------------------------------------------
+-- Every Fishing cast, alone or in a group, is one F line in the same log once it has ended. Nothing of it is counted.
+
+local bobber = "GameObject-0-4444-0-1-35591-00007B3C01"
+-- True when line says took=<seconds> within the clock's step of seconds.
+local function took(line, seconds)
+    local t = tonumber(line:match(" took=([%d%.]+)"))
+    return t ~= nil and math.abs(t - seconds) <= 0.2
+end
+local function fish(id, spell, wait, how, opts)
+    opts = opts or {}
+    A.fire("UNIT_SPELLCAST_SENT", "player", opts.target, id, spell)
+    A.fire("UNIT_SPELLCAST_CHANNEL_START", "player", id, spell)
+    run(wait)
+    if how == "escaped" then
+        A.fire("UI_INFO_MESSAGE", 418, A.env.ERR_FISH_ESCAPED)
+    elseif how == "unhooked" then
+        A.fire("UI_ERROR_MESSAGE", 50, A.env.ERR_FISH_NOT_HOOKED)
+    end
+    A.fire("UNIT_SPELLCAST_CHANNEL_STOP", "player", id, spell)
+    if how == "catch" then
+        run(0.3)
+        A.fishing, A.loot = true, opts.loot
+        A.fire("LOOT_READY")
+        A.fire("LOOT_READY")   -- the game says it twice
+        A.fire("LOOT_CLOSED")
+        A.fishing, A.loot = false, {}
+    end
+    run(6)   -- past the wait for a window or a message after the channel stops
+end
+A.profs[4] = { rank = 126, line = 356 }
+A.place, A.pole, A.buffs = { 1444, 0.5124, 0.3301 }, 6256, { 429959, 1249519 }
+local fishedFrom, before = glog().n, corpses()
+fish("fish-1", 7620, 12, "catch", { loot = { { 6358, 1, from = { bobber, 1 } }, { 16968, 1, quest = true, from = { bobber, 1 } } } })
+check("a catch alone is one line: where, the state at the cast, and the window's slots", glog().n == fishedFrom + 1
+    and gline():match(" F catch at=1444:512:330 face=1%.23 skill=126%+0/300 pole=6256 lure=0 hour=18:05 buffs=429959,1249519 aim=0 up=0 took=[%d%.]+ i6358x1q1@o35591%.%x+%*1 i16968x1q1Q@o35591%.%x+%*1$")
+    and took(gline(), 12.3), gline())
+check("a catch is not counted in the record", corpses() == before and own.g[35591] == nil)
+A.lure, A.profs[4].bonus = 263, 25
+fish("fish-2", 999001, 8, "escaped", { target = "Banc de vivaneaux" })
+check("a fish that got away, under a lure, from a cast at a school, Fishing under another number",
+    gline():match(" F escaped at=1444:512:330 face=1%.23 skill=126%+25/300 pole=6256 lure=263 hour=18:05 buffs=429959,1249519 aim=1 up=%- took=[%d%.]+$") and took(gline(), 8),
+    gline())
+check("the name of what the cast was aimed at is not written", not table.concat(glog().l, "\n"):find("Banc", 1, true))
+A.lure, A.profs[4].bonus = nil, 0
+fish("fish-3", 7620, 3, "unhooked")
+check("the bobber clicked before the bite", gline():match(" F unhooked .* aim=0 up=%- took=[%d%.]+$") and took(gline(), 3), gline())
+fish("fish-4", 7620, 21, "none")
+check("a cast left alone", gline():match(" F none .* took=[%d%.]+$") and took(gline(), 21), gline())
+A.fire("UNIT_SPELLCAST_SENT", "player", nil, "fish-5", 7620)
+A.fire("UNIT_SPELLCAST_CHANNEL_START", "player", "fish-5", 7620)
+run(4)
+A.fire("UI_INFO_MESSAGE", 418, A.env.ERR_FISH_ESCAPED)
+A.fire("UNIT_SPELLCAST_CHANNEL_STOP", "player", "fish-5", 7620)
+run(0.5)
+fish("fish-6", 7620, 9, "catch", { loot = { { 6358, 1, from = { bobber, 1 } } } })
+check("a cast cut short by the next one keeps how it ended", gline(1):match(" F escaped ") and took(gline(1), 4)
+    and gline():match(" F catch .* i6358x1q1@o35591") and took(gline(), 9.3), gline(1) .. " | " .. gline())
+A.grouped = true
+A.fire("GROUP_ROSTER_UPDATE")
+fish("fish-g", 7620, 10, "catch", { loot = { { 6358, 1, from = { bobber, 1 } } } })
+check("a catch in a group is its window's W line, the cast's F line and the E line after the window",
+    gline(2):match(" W method=3 threshold=2 i6358x1q1@o35591%.%x+%*1$") and gline(1):match(" F catch at=1444:512:330 ")
+    and gline():match(" E purse=%+0$"), gline(2) .. " | " .. gline(1) .. " | " .. gline())
+A.grouped = false
+A.fire("GROUP_ROSTER_UPDATE")
+A.place = nil
+A.fire("UNIT_SPELLCAST_START", "player", "gather-f", 2575)
+A.fire("UNIT_SPELLCAST_SUCCEEDED", "player", "gather-f", 2575)
+local revBeforeCatch = own.rev
+fish("fish-7", 7620, 2, "catch", { loot = { { 6303, 1, from = { bobber, 1 } } } })
+check("a catch while a gathering cast waits for its window is no vein, and has no place", own.g[35591] == nil
+    and own.rev == revBeforeCatch and gline():match(" F catch at=%- "), gline())
+local linesBefore = glog().n
+A.fire("UNIT_SPELLCAST_CHANNEL_START", "player", "x", 585)
+A.fire("UNIT_SPELLCAST_CHANNEL_STOP", "player", "x", 585)
+run(3)
+check("other channels write nothing", glog().n == linesBefore, gline())
+A.place = { 1444, 0.5124, 0.3301 }
+local catch = { { 6358, 1, from = { bobber, 1 } } }
+-- The state of a cast is read as it begins: what changes before its window (a lure put on, a buff, a skill point)
+-- is not its own, but a point gained by the catch is up=.
+A.fire("UNIT_SPELLCAST_SENT", "player", nil, "fish-8", 7620)
+A.fire("UNIT_SPELLCAST_CHANNEL_START", "player", "fish-8", 7620)
+run(10)
+A.lure, A.pole, A.buffs, A.profs[4].bonus = 263, 19022, { 1249519 }, 25
+A.fire("UNIT_SPELLCAST_CHANNEL_STOP", "player", "fish-8", 7620)
+A.profs[4].rank = 127
+run(0.3)
+A.fishing, A.loot = true, catch
+A.fire("LOOT_READY")
+A.fire("LOOT_CLOSED")
+A.fishing, A.loot = false, {}
+run(6)
+check("the fields are those at the cast, and a point gained by the catch is up=1",
+    gline():match(" F catch at=1444:512:330 face=1%.23 skill=126%+0/300 pole=6256 lure=0 hour=18:05 buffs=429959,1249519 aim=0 up=1 took="),
+    gline())
+A.lure, A.pole, A.buffs, A.profs[4].bonus = nil, 6256, { 429959, 1249519 }, 0
+-- Another unit's fishing, should the game send it, is not ours and leaves our cast alone.
+linesBefore = glog().n
+A.fire("UNIT_SPELLCAST_CHANNEL_START", "player", "fish-9", 7620)
+run(4)
+A.fire("UNIT_SPELLCAST_CHANNEL_START", "party1", "p-1", 7620)
+A.fire("UNIT_SPELLCAST_CHANNEL_STOP", "party1", "p-1", 7620)
+run(6)
+check("another unit's channel writes nothing and does not end ours", glog().n == linesBefore, gline())
+A.fire("UNIT_SPELLCAST_CHANNEL_STOP", "player", "fish-9", 7620)
+run(6)
+check("ours then ends as itself", glog().n == linesBefore + 1 and gline():match(" F none ") and took(gline(), 10), gline())
+-- A recast can begin before the cast before it stops: that stop is not the new cast's.
+A.fire("UNIT_SPELLCAST_CHANNEL_START", "player", "fish-10", 7620)
+run(5)
+A.fire("UNIT_SPELLCAST_CHANNEL_START", "player", "fish-11", 7620)
+A.fire("UNIT_SPELLCAST_CHANNEL_STOP", "player", "fish-10", 7620)
+run(12)
+A.fire("UNIT_SPELLCAST_CHANNEL_STOP", "player", "fish-11", 7620)
+run(0.3)
+A.fishing, A.loot = true, catch
+A.fire("LOOT_READY")
+A.fire("LOOT_CLOSED")
+A.fishing, A.loot = false, {}
+run(6)
+check("a recast begun before the stop of the cast before is one line each, the catch its own",
+    gline(1):match(" F none ") and took(gline(1), 5) and gline():match(" F catch .* up=0 took=") and took(gline(), 12.3)
+    and not gline():find("late=", 1, true), gline(1) .. " | " .. gline())
+-- A window that comes after the wait: the cast was written as none, and the catch is written as late.
+A.fire("UNIT_SPELLCAST_CHANNEL_START", "player", "fish-12", 7620)
+run(9)
+A.fire("UNIT_SPELLCAST_CHANNEL_STOP", "player", "fish-12", 7620)
+run(7)
+linesBefore = glog().n
+A.fishing, A.loot = true, catch
+A.fire("LOOT_READY")
+A.fire("LOOT_CLOSED")
+A.fishing, A.loot = false, {}
+check("a late window is the cast's catch, marked late, with the cast's fields",
+    glog().n == linesBefore + 1 and gline(1):match(" F none at=1444:512:330 ")
+    and gline():match(" F catch at=1444:512:330 .* aim=%- up=0 late=1 took=[%d%.]+ i6358x1q1@o35591") and took(gline(), 16),
+    gline(1) .. " | " .. gline())
+-- A window announced before its content is there is read when its content comes.
+A.fire("UNIT_SPELLCAST_CHANNEL_START", "player", "fish-13", 7620)
+run(8)
+A.fire("UNIT_SPELLCAST_CHANNEL_STOP", "player", "fish-13", 7620)
+A.fishing, A.loot = true, {}
+A.fire("LOOT_READY")
+A.loot = catch
+A.fire("LOOT_READY")
+A.fire("LOOT_CLOSED")
+A.fishing, A.loot = false, {}
+run(6)
+check("an empty first announcement of a catch does not lose it", gline():match(" F catch .* i6358x1q1@o35591")
+    and not gline(1):match(" F none ") or false, gline(1) .. " | " .. gline())
+-- A window with no cast seen (begun before a reload): its own state, nothing of a cast.
+run(40)
+linesBefore = glog().n
+A.fishing, A.loot = true, catch
+A.fire("LOOT_READY")
+A.fire("LOOT_CLOSED")
+A.fishing, A.loot = false, {}
+check("a catch whose cast was not seen is written with the window's state and aim=- up=- took=-",
+    glog().n == linesBefore + 1 and gline():match(" F catch at=1444:512:330 .* aim=%- up=%- took=%- i6358x1q1@o35591"), gline())
+A.profs[4], A.pole, A.buffs, A.place = nil, nil, nil, { 1429, 0.5, 0.5 }
 
 -- Saved-variables layout -------------------------------------------------------
 

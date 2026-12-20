@@ -1,7 +1,8 @@
 -- Group.lua: while the player is in a group, writes down what the client tells of loot there, one line per thing
 -- seen. It is a log for study, not part of the record. What Scan.lua counts in a party under group loot was decided
 -- from these lines; what it leaves out (other loot methods, raids) is to be decided from them
--- (docs/client-behaviour.md, section 11).
+-- (docs/client-behaviour.md, section 11). Fish.lua writes its F lines, one per Fishing cast, into the same log, in a
+-- group or not.
 --
 -- RookieLedgerGroup (one per WoW account, in the same saved file as RookieLedgerDB, so the companion app uploads it
 -- with the record and the site keeps it apart) holds:
@@ -21,6 +22,7 @@
 --       monsters that died in the RECENT seconds before.
 --   L   a chat line about an item: whose it is, the item, which of the client's texts it is, the numbers in it.
 --   M   a chat line about coin: the amount, which of the client's texts it is.
+--   F   a Fishing cast that ended, alone or in a group (see Fish.lua).
 -- No name is written, of a character or of anything else: a member is "me", "party2" or "other", an item its
 -- number, a text of the client the name of its format. A corpse is the creature's number and a fingerprint of the
 -- game's name for it ("c3100.9f3a61c2"), without the realm and the time of appearance that the name itself tells.
@@ -245,13 +247,12 @@ end
 local window                       -- the open one, once written: { money, corpses = { { guid, thing } } }
 local lastSlots, lastSlotsAt = nil, 0
 
-local function Window()
-    if not InGroup() then
-        return
-    end
+-- The slots of the open loot window as a line holds them ("i2589x2q1@c8001.9f3a61c2*2 ..."), and the corpses they
+-- name ({ { guid, thing } }); nil when the window is announced before its content is there.
+local function Slots()
     local n = ns.Plain(ns.Try(GetNumLootItems))
     if type(n) ~= "number" or n < 1 then
-        return   -- announced before its content is there
+        return nil
     end
     local slots, corpses, known = {}, {}, {}
     for slot = 1, n do
@@ -279,7 +280,17 @@ local function Window()
         end
         slots[#slots + 1] = text .. "@" .. (#from > 0 and table.concat(from, "/") or "-")
     end
-    local text = table.concat(slots, " ")
+    return table.concat(slots, " "), corpses
+end
+
+local function Window()
+    if not InGroup() then
+        return
+    end
+    local text, corpses = Slots()
+    if not text then
+        return
+    end
     if text == lastSlots and GetTime() - lastSlotsAt < 1.5 then
         return   -- the game announces one window twice
     end
@@ -401,6 +412,9 @@ for _, event in ipairs({ "START_LOOT_ROLL", "CANCEL_LOOT_ROLL", "LOOT_ROLLS_COMP
     "LOOT_ITEM_AVAILABLE", "LOOT_HISTORY_UPDATE_DROP", "LOOT_SLOT_CLEARED" }) do
     handlers[event] = function(...) Roll(event, ...) end
 end
+
+-- For Fish.lua, which writes into the same log.
+Group.Write, Group.Safe, Group.Slots = Write, Safe, Slots
 
 function Group.Init()
     store = RookieLedgerGroup
