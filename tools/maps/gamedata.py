@@ -81,5 +81,9 @@ def _write(path, data):
     be taken for the file at the next one. (Each process its own piece: two of the map build's may write a file at
     once.)"""
     part = path.with_name(f"{path.name}.{os.getpid()}.part")
-    part.write_bytes(data)
-    part.replace(path)
+    try:
+        part.write_bytes(data)
+        part.replace(path)
+    except BaseException:                   # (stopped halfway: its piece would never be written over again)
+        part.unlink(missing_ok=True)
+        raise

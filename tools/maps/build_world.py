@@ -37,6 +37,7 @@ canvas and where it lands on the map apart, so that the page can take one from t
 Needs Pillow, numpy and scipy. The art is Blizzard's; this only arranges it.
 """
 import argparse, hashlib, json, multiprocessing, os, struct, sys
+from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
 from pathlib import Path
 import numpy as np
@@ -82,9 +83,10 @@ MINIMAP = 0.9                       # how much the minimap covers the zones' pic
 FAR, NEAR = 1300, 4000              # canvas widths in pixels: at FAR or less the world's map alone, from NEAR on
                                     # the zones in full
 BAND = 512                          # rows composed at once
-SQUARES = 256                       # minimap squares kept decoded: a square is read for several tiles, and a
-                                    # zoom's tiles near each other, column by column, need about as many
+SQUARES = 256                       # minimap squares each process keeps decoded: a square is read for several tiles,
+                                    # and a zoom's tiles near each other, column by column, need fewer than this
 WORKERS = 8                         # processes the closest zoom's tiles are written by, at most
+RUNS = 4                            # runs of columns per process: land and empty sea are not shared out evenly
 QUALITY = 82
 QUARTER = 4                         # the ground's land and sea colour are worked out on a canvas this many times smaller
 
@@ -163,7 +165,8 @@ class World:
 
     @lru_cache(maxsize=SQUARES)
     def square(self, file_id):
-        """A minimap square (PIL RGB), decoded once for the whole build, or None when the game's files lack it."""
+        """A minimap square (PIL RGB), or None when the game's files lack it: decoded once in a process, as long as
+        it needs no more than SQUARES at a time. (Processes forked from the build start with what it holds.)"""
         try:
             return Image.open(self.data.texture(file_id)).convert("RGB")
         except LookupError:
@@ -491,16 +494,18 @@ def cut_deep(world, near, land, folder, zoom, places=None, workers=None):
     minimaps = {game_world: world.minimap(game_world) for game_world in places}
     columns = list(range(0, near.width, TILE // 2))
     forks = "fork" in multiprocessing.get_all_start_methods()
-    workers = min(workers or WORKERS, os.cpu_count() or 1, len(columns)) if forks else 1
+    workers = max(1, min(workers or WORKERS, os.cpu_count() or 1, len(columns))) if forks else 1
     job = (world, near, land, folder, zoom, places, minimaps)
     if workers == 1:
         return _deep_columns(job, columns)
-    # Each worker a run of columns side by side, which need the same squares; forked, they share the canvas unread.
-    runs = [columns[i * len(columns) // workers:(i + 1) * len(columns) // workers] for i in range(workers)]
+    # Runs of columns side by side, which need the same squares, handed out in turn; forked, the processes share the
+    # canvas unread. (A process the system kills fails the build: a pool of multiprocessing's would wait for it.)
+    count = min(len(columns), workers * RUNS)
+    runs = [columns[i * len(columns) // count:(i + 1) * len(columns) // count] for i in range(count)]
     global _DEEP
     _DEEP = job
     try:
-        with multiprocessing.get_context("fork").Pool(workers) as pool:
+        with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork")) as pool:
             return [tile for run in pool.map(_deep_run, runs) for tile in run]
     finally:
         _DEEP = None
