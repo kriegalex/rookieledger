@@ -1,0 +1,201 @@
+"""The ground of the near map: what shows under the zones' pictures and between them. Nothing is out of focus: land no
+zone's picture paints is the blank parchment of the zones' own maps, cut along the coast, and the sea is the same
+parchment as the zones' maps paint their sea, its colour that of the world's sea. This follows how OpenMap draws the
+gaps between its zones (its tools/map-preview: gapfill.py and sea.py, MIT, LICENSE-openmap); the art is Blizzard's,
+at its own resolution.
+
+Needs numpy, Pillow and scipy.
+"""
+import numpy as np
+from PIL import Image, ImageFilter
+from scipy import ndimage
+
+WESTFALL = 1436                     # the zone whose map, unexplored, gives the parchment: a clean stretch of its land
+PAPER_PATCH = (170, 470, 320, 620)  # and of its open sea, top, left, bottom, right in its picture's pixels, and the
+SEA_PATCH = (330, 30, 500, 140)     # broadest shades of each kept in its grain: the sea's patch is smaller, and its
+PAPER_GRAIN, SEA_GRAIN = 40, 10     # broad shades would show it repeat
+SEA_STRENGTH = 0.6                  # of the sea's grain: lighter than its map's, for the same reason
+SECOND = (2.618, 0.41, 0.5)         # a second, larger layer of the same parchment: its size, its offset (of a tile),
+                                    # its share. The two never line up, so the parchment does not show its tiles repeat
+SEA_VARIATION = 0.35                # how much of the sea's own changes of colour is kept: a third, so it reads as one sea
+SATURATED = 0.42                    # land on a continent's map is more saturated than its sea
+HATCH_STRIPE = 0.012                # how much more a pixel changes down than across where the sea is hatched
+FRAME_BAND = 0.035                  # of a continent's map at each side: its frame, never land
+LAND_PIECE = 300                    # pixels of a continent's map: land smaller than this is a speck
+# The islands only the world's map draws, none of them a zone: points on each one, in its picture's pixels. Their
+# coasts are found from there, as the colours alone do not part them from the sea's washes around them.
+WORLD_ISLANDS = ((384, 440), (531, 459), (596, 79), (566, 101), (584, 120), (620, 102))
+ISLAND_REACH = 50                   # pixels of the world's map: how far from its point an island can reach
+COAST = 0.12                        # of the land's measure: how sharp the coast is
+
+
+def seamless(a, kx, ky, detail=False):
+    """A crop made to tile: its last kx columns and ky rows faded into its first. detail: a texture around zero,
+    whose contrast is kept through the fade, so that no faint band shows where it wraps."""
+    a = a.copy()
+
+    def mix(x, y, r):
+        m = x * (1 - r) + y * r
+        return m / np.sqrt((1 - r) ** 2 + r ** 2) if detail else m
+
+    h, w = a.shape[:2]
+    if kx:
+        r = np.linspace(0, 1, kx + 2)[1:-1].reshape((1, kx) + (1,) * (a.ndim - 2))
+        a[:, :kx] = mix(a[:, w - kx:], a[:, :kx], r)
+        a = a[:, :w - kx]
+    if ky:
+        r = np.linspace(0, 1, ky + 2)[1:-1].reshape((ky, 1) + (1,) * (a.ndim - 2))
+        a[:ky] = mix(a[h - ky:], a[:ky], r)
+        a = a[:h - ky]
+    return a
+
+
+def parchment(picture, patch, grain):
+    """A stretch of a map's parchment as (its colour, its grain: a seamless tile around zero), both RGB, 0 to 255.
+    grain: pixels; shades broader than this are left out of the grain."""
+    top, left, bottom, right = patch
+    patch = np.asarray(picture, np.float32)[top:bottom, left:right]
+    broad = np.dstack([ndimage.gaussian_filter(patch[..., c], grain, mode="reflect") for c in range(3)])
+    detail = patch - broad
+    spread = detail.mean(2).std()
+    # The odd ink mark or fleck evened out: it would repeat with the tile.
+    lum = detail.mean(2, keepdims=True)
+    detail = detail - lum + np.clip(ndimage.median_filter(lum[..., 0], 5)[..., None], -1.6 * spread, 1.6 * spread)
+    # Each row's and column's own average taken out: a row or column a shade off would show as a line every tile.
+    detail = detail - detail.mean(1, keepdims=True)
+    detail = detail - detail.mean(0, keepdims=True)
+    return patch.reshape(-1, 3).mean(0), seamless(detail, 24, 24, detail=True)
+
+
+def land_of(picture, owned):
+    """Where a continent's map is land, 0 to 1 per pixel: its saturated parts, less the sea's hatching, its frame and
+    its corners; and of those only the pieces that touch a zone's own land (`owned`, a mask of the map's size) or the
+    largest one, so that its ship and sea serpents are not land. Holes left by the strokes of its mountains or its
+    lettering are filled."""
+    sat = np.asarray(picture.filter(ImageFilter.GaussianBlur(4)).convert("HSV"), np.float32)[..., 1] / 255
+    soft = np.clip((sat - SATURATED) / 0.12, 0, 1)
+    h, w = soft.shape
+    land = soft > 0.5
+    f = FRAME_BAND                                                    # its frame is never land
+    land[:int(h * f)] = land[int(h * (1 - f)):] = False
+    land[:, :int(w * f)] = land[:, int(w * (1 - f)):] = False
+    for ys in (slice(0, int(h * .22)), slice(int(h * .78), h)):       # nor are its decorated corners
+        for xs in (slice(0, int(w * .16)), slice(int(w * .84), w)):
+            land[ys, xs] = False
+    # Blizzard's sea hatching, brown strokes as saturated as land, is light and dark down the picture, not across.
+    lum = np.asarray(picture, np.float32).mean(2) / 255
+    down = np.abs(np.diff(lum, axis=0, prepend=lum[:1]))
+    across = np.abs(np.diff(lum, axis=1, prepend=lum[:, :1]))
+    stripe = ndimage.gaussian_filter(ndimage.gaussian_filter(down, 4) - ndimage.gaussian_filter(across, 4), 3)
+    land &= ~ndimage.binary_dilation(ndimage.binary_opening(stripe > HATCH_STRIPE, iterations=2), iterations=2)
+    labels, n = ndimage.label(land)
+    if not n:
+        return np.zeros((h, w), np.float32)
+    index = range(1, n + 1)
+    sizes = ndimage.sum(land, labels, index)
+    edge = np.zeros((h, w), bool)
+    edge[:int(h * .07)] = edge[int(h * .93):] = True
+    edge[:, :int(w * .07)] = edge[:, int(w * .93):] = True
+    touches = ndimage.sum(edge, labels, index) > 0
+    zoned = ndimage.sum(ndimage.binary_dilation(owned, iterations=6), labels, index) > 0
+    kept = [i + 1 for i in range(n) if sizes[i] > LAND_PIECE and (not touches[i] or sizes[i] > 0.3 * sizes.max())
+            and (zoned[i] or sizes[i] == sizes.max())]
+    keep = ndimage.binary_fill_holes(ndimage.binary_closing(np.isin(labels, kept), iterations=4))
+    return np.maximum(soft, keep) * ndimage.gaussian_filter(keep.astype(np.float32), 2)
+
+
+def islands(picture, points):
+    """Where the islands around `points` are on a map, 0 to 1 per pixel: grown from each point out to its coast (the
+    dark ink round it), and no further than ISLAND_REACH."""
+    hsv = np.asarray(picture.filter(ImageFilter.GaussianBlur(1.5)).convert("HSV"), np.float32) / 255
+    h, w = hsv.shape[:2]
+    rise = (np.clip((0.62 - hsv[..., 2]) / 0.35, 0, 1) * 254).astype(np.uint8)    # its ink is the ridge
+    seeds = np.zeros((h, w), bool)
+    for x, y in points:
+        seeds[y - 2:y + 3, x - 2:x + 3] = True
+    markers = np.where(ndimage.distance_transform_edt(~seeds) > ISLAND_REACH, 1, 0).astype(np.int16)
+    markers[ndimage.binary_erosion(ndimage.gaussian_filter(hsv[..., 1], 3) < 0.40, iterations=3)] = 1
+    markers[seeds] = 2
+    land = ndimage.watershed_ift(rise, markers) == 2
+    land = ndimage.binary_opening(ndimage.binary_fill_holes(ndimage.binary_closing(land, iterations=3)), iterations=2)
+    # The watershed stops where the ink starts: the coast is the ink, so it is taken in.
+    return ndimage.gaussian_filter(ndimage.binary_dilation(land, iterations=2).astype(np.float32), 1.5)
+
+
+def sea_field(picture, land):
+    """The sea's colour over a picture (RGB float, its size): its own sea, with its ink, its lettering and its coasts
+    left out and filled from around them, smoothed, and its changes of colour brought closer to its average."""
+    rgb = np.asarray(picture, np.float32)
+    lum = rgb.mean(2)
+    ink = lum < ndimage.median_filter(lum, 9) - 9
+    near_land = ndimage.binary_dilation(land > 0.2, iterations=max(3, picture.width // 200))
+    weight = (~near_land & ~ndimage.binary_dilation(ink, iterations=2)).astype(np.float32)
+    field = _fill(rgb * weight[..., None], weight)
+    field = np.dstack([ndimage.gaussian_filter(field[..., c], picture.width / 125) for c in range(3)])
+    mean = (field * weight[..., None]).sum((0, 1)) / max(float(weight.sum()), 1.0)
+    return mean + (field - mean) * SEA_VARIATION
+
+
+def _fill(colour, weight):
+    """Fills the holes of a weighted picture from around them, by halving it until nothing is missing and back."""
+    h, w = weight.shape
+    if min(h, w) < 4:
+        mean = colour.sum((0, 1)) / max(float(weight.sum()), 1e-6)
+        return np.broadcast_to(mean, colour.shape).astype(np.float32).copy()
+    h2, w2 = (h + 1) // 2, (w + 1) // 2
+    c = np.zeros((h2 * 2, w2 * 2, 3), np.float32)
+    wt = np.zeros((h2 * 2, w2 * 2), np.float32)
+    c[:h, :w], wt[:h, :w] = colour, weight
+    cs, ws = c.reshape(h2, 2, w2, 2, 3).sum((1, 3)), wt.reshape(h2, 2, w2, 2).sum((1, 3))
+    low = _fill(cs / np.maximum(ws, 1e-6)[..., None] * np.minimum(ws, 1)[..., None], np.minimum(ws, 1))
+    up = ndimage.zoom(low, (2, 2, 1), order=1)[:h, :w]
+    up = np.pad(up, ((0, h - up.shape[0]), (0, w - up.shape[1]), (0, 0)), mode="edge")
+    filled = colour / np.maximum(weight, 1e-6)[..., None] * np.minimum(weight, 1)[..., None]
+    return filled + up * (1 - np.minimum(weight, 1)[..., None])
+
+
+class Tiling:
+    """A tile repeated over the ground, `scale` times its own size and moved by `offset` of it."""
+
+    def __init__(self, tile, scale=1.0, offset=0.0):
+        if scale != 1.0:
+            h, w = tile.shape[:2]
+            size = (max(1, round(w * scale)), max(1, round(h * scale)))
+            channels = tile[..., None] if tile.ndim == 2 else tile
+            tile = np.dstack([np.asarray(Image.fromarray(channels[..., c].astype(np.float32), "F").resize(
+                size, Image.Resampling.BICUBIC)) for c in range(channels.shape[2])]).reshape(
+                (size[1], size[0]) + tile.shape[2:])
+        self.tile = tile
+        self.dy, self.dx = round(offset * tile.shape[0]), round(offset * tile.shape[1])
+
+    def rows(self, top, count, width):
+        """Its rows top to top + count, `width` pixels long."""
+        h, w = self.tile.shape[:2]
+        ys = (np.arange(top, top + count) + self.dy) % h
+        xs = (np.arange(width) + self.dx) % w
+        return self.tile[ys][:, xs]
+
+
+def crisp(land):
+    """A soft land mask (PIL "L") with its coast made sharp."""
+    return land.filter(ImageFilter.GaussianBlur(1)).point(
+        lambda v: max(0, min(255, round(((v / 255 - 0.5) / COAST + 0.5) * 255))))
+
+
+def compose(field, land, paper, sea, scale, band=512):
+    """The ground (PIL RGB): the parchment `paper` (its colour, its grain) where `land` (PIL "L") is, and elsewhere the
+    sea's colour `field` (PIL RGB, the size of the ground) with the grain of the parchment `sea` over it. The grains are
+    laid at `scale` times their size."""
+    width, height = land.size
+    out = np.empty((height, width, 3), np.uint8)
+    size, offset, share = SECOND
+    layers = lambda grain, k: [(Tiling(grain, scale), (1 - share) * k), (Tiling(grain, scale * size, offset), share * k)]
+    colour, grains, waves = paper[0], layers(paper[1], 1), layers(sea[1], SEA_STRENGTH)
+    for top in range(0, height, band):
+        rows = min(band, height - top)
+        on_land = colour + sum(t.rows(top, rows, width) * k for t, k in grains)
+        on_sea = np.asarray(field.crop((0, top, width, top + rows)), np.float32) + sum(
+            t.rows(top, rows, width) * k for t, k in waves)
+        a = np.asarray(land.crop((0, top, width, top + rows)), np.float32)[..., None] / 255
+        out[top:top + rows] = np.clip(on_sea * (1 - a) + on_land * a + 0.5, 0, 255).astype(np.uint8)
+    return Image.fromarray(out, "RGB")

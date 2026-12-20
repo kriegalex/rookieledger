@@ -2,8 +2,11 @@
 import struct, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).absolute().parent.parent / "tools" / "maps"))
+import numpy as np
+from PIL import Image, ImageDraw
 import build_names
 import build_world
+import ground
 
 
 def cache_file(creatures):
@@ -91,6 +94,73 @@ class Zones(unittest.TestCase):
         self.assertEqual(sorted(rects), [1452, 1454, 1457, 2482])
         left_out = [zone for zone in rects if world.city(zone) and world.inside(zone, rects)]
         self.assertEqual(left_out, [1457])         # not Mount Hyjal (a zone), not the city reaching out of Winterspring
+
+
+
+SEA, LAND, INK = (120, 128, 118), (214, 163, 70), (70, 45, 20)
+
+
+def drawn(size, blobs):
+    """A map of `size` with a grey-blue sea and, for each (left, top, right, bottom) of `blobs`, a saturated island
+    with a dark coast."""
+    picture = Image.new("RGB", size, SEA)
+    pen = ImageDraw.Draw(picture)
+    for box in blobs:
+        pen.ellipse(box, fill=LAND, outline=INK, width=3)
+    return picture
+
+
+class Ground(unittest.TestCase):
+    def test_land_is_what_touches_a_zone_or_is_largest(self):
+        # The continent, an island a zone sits on, and a drawing out at sea no zone has.
+        picture = drawn((400, 300), [(120, 60, 280, 240), (40, 100, 80, 140), (320, 120, 360, 160)])
+        ImageDraw.Draw(picture).rectangle((170, 140, 230, 152), fill=SEA)        # lettering across the continent
+        owned = np.zeros((300, 400), bool)
+        owned[115:125, 55:65] = True
+        land = ground.land_of(picture, owned)
+        self.assertGreater(land[150, 200], 0.9)       # the continent, its lettering filled
+        self.assertGreater(land[120, 60], 0.9)        # the zone's island
+        self.assertLess(land[140, 340], 0.1)          # not the drawing
+        self.assertLess(land[20, 200], 0.1)           # nor the sea
+
+    def test_an_island_grows_from_its_point_to_its_coast(self):
+        picture = drawn((300, 200), [(100, 60, 160, 140), (220, 60, 270, 110)])
+        land = ground.islands(picture, [(130, 100)])
+        self.assertGreater(land[100, 130], 0.9)
+        self.assertGreater(land[100, 101], 0.5)       # out to its coast's ink
+        self.assertLess(land[100, 80], 0.1)
+        self.assertLess(land[85, 245], 0.1)           # an island with no point is not land
+
+    def test_the_sea_keeps_its_colour_and_not_the_lands(self):
+        picture = drawn((300, 200), [(100, 50, 200, 150)])
+        land = np.zeros((200, 300), np.float32)
+        land[50:150, 100:200] = 1
+        field = ground.sea_field(picture, land)
+        self.assertEqual(field.shape, (200, 300, 3))
+        np.testing.assert_allclose(field[100, 150], SEA, atol=6)       # under the land too: filled from the sea
+        np.testing.assert_allclose(field[10, 10], SEA, atol=6)
+
+    def test_parchment_where_land_is_and_sea_elsewhere(self):
+        paper = (np.array([200.0, 150.0, 60.0]), np.zeros((8, 8, 3), np.float32))
+        sea = (np.array([0.0, 0.0, 0.0]), np.zeros((8, 8, 3), np.float32))
+        field = Image.new("RGB", (64, 40), SEA)
+        land = Image.new("L", (64, 40), 0)
+        land.paste(255, (0, 0, 32, 40))
+        out = np.asarray(ground.compose(field, land, paper, sea, 1.0, band=16))
+        np.testing.assert_array_equal(out[20, 5], (200, 150, 60))
+        np.testing.assert_array_equal(out[20, 60], SEA)
+
+    def test_a_tiling_repeats_and_its_grain_wraps(self):
+        tile = np.random.default_rng(1).normal(0, 1, (30, 40, 3)).astype(np.float32)
+        tiling = ground.Tiling(tile)
+        rows = tiling.rows(25, 10, 90)
+        np.testing.assert_array_equal(rows[5], tile[0][np.arange(90) % 40])        # row 30 is the tile's first again
+        grain = ground.seamless(tile, 8, 8, detail=True)
+        self.assertEqual(grain.shape, (22, 32, 3))
+        # Across the wrap the grain changes no more than between any two of its neighbouring columns.
+        seam = np.abs(grain[:, 0] - grain[:, -1]).mean()
+        inside = np.abs(np.diff(grain, axis=1)).mean()
+        self.assertLess(seam, inside * 1.5)
 
 
 if __name__ == "__main__":
