@@ -83,9 +83,16 @@ function zoneOf(map) {
   return Object.values(sheets).map((s) => s.zones[map]).find(Boolean);
 }
 
-// The zone under a point of the picture shown, and the position in it. The boxes of
-// neighbours overlap: of those that hold the point, the one it is nearest the middle of.
+// The zone under a point of the picture shown, and the position in it: the zone world.json's grid gives the point
+// to, the one whose picture shows most there; where it gives it to none (out at sea, or a map with no grid), of the
+// zones whose boxes hold the point, the one it is nearest the middle of.
 function zoneAt(x, y) {
+  const id = ownerAt(x, y);
+  const owner = sheet.zones[id];
+  if (owner) {
+    const [left, top, right, bottom] = owner.box;
+    return { id: String(id), zone: owner, u: (x - left) / (right - left), v: (y - top) / (bottom - top) };
+  }
   let best = null;
   for (const [id, zone] of Object.entries(sheet.zones)) {
     const [left, top, right, bottom] = zone.box;
@@ -95,6 +102,20 @@ function zoneAt(x, y) {
     if (!best || off < best.off) best = { id, zone, u, v, off };
   }
   return best;
+}
+
+// The zone world.json's grid gives a point of the picture shown to, 0 if none: each of its rows is the zones along
+// it and how many cells each holds, [zone, cells, zone, cells, ...].
+function ownerAt(x, y) {
+  const owners = sheet.owners;
+  const row = owners && x >= 0 && y >= 0 ? owners.rows[Math.floor(y / owners.cell)] : null;
+  if (!row) return 0;
+  let cells = Math.floor(x / owners.cell);
+  for (let i = 0; i < row.length; i += 2) {
+    cells -= row[i + 1];
+    if (cells < 0) return row[i];
+  }
+  return 0;
 }
 
 // --- drawing --------------------------------------------------------------------------------------------------
@@ -903,7 +924,7 @@ async function start() {
   }
   const docks = world.docks || [];
   sheet = sheets[""] = { id: "", name: "Azeroth", size: world.size, max_zoom: world.max_zoom, deep: new Set(world.deep || []),
-    zones: world.zones, path: "", docks: docks.map((d) => ({ x: d.world[0], y: d.world[1], to: String(d.apart), at: d.at, zone: d.zone })) };
+    zones: world.zones, owners: world.owners, path: "", docks: docks.map((d) => ({ x: d.world[0], y: d.world[1], to: String(d.apart), at: d.at, zone: d.zone })) };
   for (const [id, map] of Object.entries(world.apart || {})) {
     sheets[id] = { id, name: map.name, size: map.size, max_zoom: map.max_zoom, deep: new Set(map.deep),
       zones: { [id]: { name: map.name, box: [0, 0, ...map.size] } }, path: id + "/",

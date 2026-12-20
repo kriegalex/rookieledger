@@ -783,6 +783,31 @@ class Shores(unittest.TestCase):
         self.assertTrue(sea[50, 350])
         self.assertFalse(sea[150, 310])
 
+class Owners(unittest.TestCase):
+    def test_a_place_is_the_zone_counting_most_there_of_those_covering_it(self):
+        ones = np.ones((40, 60), np.float32)
+        west = build_world.Layer(Image.new("RGB", (60, 40)), (0, 0, 60, 40), 0, 1, through=ones, weight=ones * 2)
+        fading = np.tile(np.linspace(1, 0, 40, dtype=np.float32), (40, 1))           # covers its west half
+        east = build_world.Layer(Image.new("RGB", (40, 40)), (20, 0, 60, 40), 0, 1, through=fading, weight=fading * 9)
+        who = build_world.owners([(1415, west), (1414, east)], (10, 20), 4)
+        self.assertEqual(who.dtype, np.int32)
+        self.assertEqual(int(who[5, 2]), 1415)                                   # west's alone
+        self.assertEqual(int(who[5, 6]), 1414)                                   # east's, counting more
+        self.assertEqual(int(who[5, 11]), 1415)                                  # east covers less than COVERED
+        self.assertEqual(int(who[5, 15]), 0)                                     # no one's
+
+    def test_world_json_gives_each_row_as_its_runs_taken_at_the_cells_middle(self):
+        who = np.zeros((8, 12), np.int32)
+        who[:, 4:] = 7
+        who[2:4, 8:] = 2548
+        who[0, :] = 9                                                            # (a row no cell's middle is on)
+        self.assertEqual(build_world.owner_rows(who, 8, 4), [[0, 2, 7, 4], [0, 2, 7, 2, 2548, 2], [0, 2, 7, 4],
+                                                             [0, 2, 7, 4]])
+        rows = build_world.owner_rows(who, 4, 4)
+        self.assertEqual(len(rows), 8)
+        self.assertTrue(all(sum(row[1::2]) == 12 for row in rows))
+
+
 class Build(unittest.TestCase):
     def test_an_installs_build_is_its_products_active_version(self):
         with tempfile.TemporaryDirectory() as folder:

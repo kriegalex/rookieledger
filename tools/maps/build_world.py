@@ -23,11 +23,13 @@ rectangle of the one above it. This puts them all on one canvas, the world's, wh
 
 The result is cut into the tiles a web map loads (tiles/<zoom>/<x>/<y>.webp). world.json says where things are: the
 canvas's size and, per continent and zone, its name and its box on the canvas, which is what turns a place of the
-API (a zone and a position in it) into a point of the world. The closest zoom has tiles only where there is land:
-world.json lists them (`deep`). Its `version` changes whenever a tile does: the page asks for the tiles under it, so
-that a page which loaded world.json after a build was published does not take that build's tiles from its cache
-for an earlier one's. (The host ignores the query: a page left open across a publication still asks for the new
-tiles under the old version, and a browser can keep them under it for the hour the host lets it.)
+API (a zone and a position in it) into a point of the world. The boxes of neighbours overlap, so world.json also
+gives which zone each place of the canvas is, on a grid of OWNER_CELL pixels (`owners`): the zone whose picture
+shows most there, which is what the page names under the pointer. The closest zoom has tiles only where there is
+land: world.json lists them (`deep`). Its `version` changes whenever a tile does: the page asks for the tiles under
+it, so that a page which loaded world.json after a build was published does not take that build's tiles from its
+cache for an earlier one's. (The host ignores the query: a page left open across a publication still asks for the
+new tiles under the old version, and a browser can keep them under it for the hour the host lets it.)
 
 A map whose world lies on no continent, Zéphras, is drawn apart, as OpenMap draws it: its own picture, the map as
 the game draws it, at the canvas's scale, cut into its own tiles (tiles/<map>/<zoom>/<x>/<y>.webp) with its minimap
@@ -89,6 +91,8 @@ WORKERS = 8                         # processes the closest zoom's tiles are wri
                                     # columns side by side (more runs than processes would balance their work, but a
                                     # process's runs would then lie apart and need more squares, and more memory)
 QUALITY = 82
+COVERED = 0.5                       # how far a zone's picture covers a place at least for the place to be the zone's
+OWNER_CELL = 16                     # canvas pixels: the side of a cell of world.json's grid of the zone each place is
 QUARTER = 4                         # the ground's land and sea colour are worked out on a canvas this many times smaller
 
 
@@ -427,7 +431,8 @@ def underground(world, far, land, layers, zones):
 
 
 def pictures(world):
-    """(the world from far, the world from near, the zones' own land on it, {continent: box}, {zone: (continent, box)})."""
+    """(the world from far, the world from near, the zones' own land on it, {continent: box}, {zone: (continent, box)},
+    whose each place is: owners)."""
     size = (world.width, world.height)
     far_layers, laid, owned, continents, zones = {}, [], [], {}, {}
     for continent, game_world in CONTINENTS.items():
@@ -451,7 +456,7 @@ def pictures(world):
             frame = None if city else territory.edge(base)
             if not city:
                 owned.append((zone_box, own, base, picture, frame))
-            laid.append((picture, own, zone_box, frame))
+            laid.append((zone, picture, own, zone_box, frame))
     whole = world.picture(AZEROTH)
     far = shared(whole.resize(size, Image.Resampling.LANCZOS), list(far_layers.values()))[0]
     placed = {c: (layer.left, layer.top, layer.pixels.shape[1], layer.pixels.shape[0]) for c, layer in far_layers.items()}
@@ -465,19 +470,51 @@ def pictures(world):
     sea_reach = Image.fromarray((reach * 255 + 0.5).astype(np.uint8), "L").resize(size, Image.Resampling.BILINEAR)
     unzoned_map, others = unzoned_layer(art, box, outline, frame, own_land)
     cities, zone_maps = [], []
-    for picture, own, box, frame in laid:
+    for zone, picture, own, box, frame in laid:
         if frame is None:
             city = Layer(picture, box, CITY_EDGE, CITY_POWER, land=own, reach=sea_reach)
-            cities.append(city)
+            cities.append((zone, city))
             place(others, city.cover, box)               # the land round a zone gives way to a city's map there
         else:
-            zone_maps.append((picture, own, box, territory.Zone(picture.size, box, territory.own(own, frame), frame,
-                                                                unit)))
+            zone_maps.append((zone, picture, own, box, territory.Zone(picture.size, box, territory.own(own, frame),
+                                                                      frame, unit)))
     shares = territory.territories([z for *_, z in zone_maps], others, land, unit / QUARTER, QUARTER, reach)
-    near_layers = [Layer(picture, box, 0, 1, land=own, through=cover, weight=weight)
-                   for (picture, own, box, _), (cover, weight) in zip(zone_maps, shares)] + cities + [unzoned_map]
+    drawn = [(zone, Layer(picture, box, 0, 1, land=own, through=cover, weight=weight))
+             for (zone, picture, own, box, _), (cover, weight) in zip(zone_maps, shares)] + cities
+    near_layers = [layer for _, layer in drawn] + [unzoned_map]
+    owner = owners(drawn, land.shape)
     near, land = shared(underground(world, far, land, near_layers, zones), near_layers)
-    return far, near, land, continents, zones
+    return far, near, land, continents, zones, owner
+
+
+def owners(drawn, shape, factor=QUARTER):
+    """Whose each place of the canvas is, on a grid `factor` times coarser (`shape`): the zone whose picture counts
+    most there of those that cover it at least COVERED, or 0 where none does. drawn: [(zone, Layer)]."""
+    best, who = np.zeros(shape, np.float32), np.zeros(shape, np.int32)
+    for zone, layer in drawn:
+        height, width = layer.weight.shape
+        at = territory.grid_box((layer.left, layer.top, layer.left + width, layer.top + height), factor)
+        window = territory.on_grid(shape, at)
+        if window is None:
+            continue
+        part, piece = window
+        counts = resized(np.where(layer.cover >= COVERED, layer.weight, 0).astype(np.float32), at[2:])[piece]
+        more = counts > best[part]
+        best[part] = np.where(more, counts, best[part])
+        who[part] = np.where(more, zone, who[part])
+    return who
+
+
+def owner_rows(who, cell, factor=QUARTER):
+    """owners' grid as world.json gives it, `cell` canvas pixels a cell, each taken at its middle: per row, the zones
+    along it and how many cells each holds, [zone, cells, zone, cells, ...]."""
+    step = max(1, cell // factor)
+    rows = []
+    for row in who[step // 2::step, step // 2::step]:
+        starts = np.r_[0, np.flatnonzero(np.diff(row)) + 1]
+        ends = np.r_[starts[1:], len(row)]
+        rows.append([int(v) for start, end in zip(starts, ends) for v in (row[start], end - start)])
+    return rows
 
 
 def cut_deep(world, near, land, folder, zoom, places=None, workers=None):
@@ -690,7 +727,7 @@ def main():
     wrong = unmatched(world)
     if wrong:
         sys.exit("The game's files no longer agree with what tools/maps places by hand:\n  " + "\n  ".join(wrong))
-    far, near, land, continents, zones = pictures(world)
+    far, near, land, continents, zones, owner = pictures(world)
     args.out.mkdir(parents=True, exist_ok=True)
     top = cut(far, near, args.out / "tiles")
     # The minimap is read from an install only: from the mirror its thousands of squares would be refused.
@@ -710,6 +747,7 @@ def main():
         "max_zoom": top, "deep": deep,
         "continents": {c: {"name": world.maps[c]["Name_lang"], "box": rounded(box)} for c, box in continents.items()},
         "zones": {z: {"name": world.maps[z]["Name_lang"], "continent": c, "box": rounded(box)} for z, (c, box) in zones.items()},
+        "owners": {"cell": OWNER_CELL, "rows": owner_rows(owner, OWNER_CELL)},
         "apart": maps_apart,
         "docks": [{**end, "world": rounded(end["world"]), "at": rounded(end["at"])} for end in docks(world, pixels)]}
     (args.out / "world.json").write_text(json.dumps(described, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
