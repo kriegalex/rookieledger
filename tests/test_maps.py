@@ -226,7 +226,71 @@ class Territory(unittest.TestCase):
         # At A's frame its painting is gone: B has the place whole, though A's own land is nearer.
         self.assertGreater(cover_b[50, 117 - 80], 0.95)
         self.assertLess(cover_a[50, 117], 0.05)
-        self.assertGreater(weight_b[50, 117 - 80], 0.5)                    # (not a weight too small to count)
+        # Off its own land, B's painting counts for ROUND of its cover (against a city, say), not for a weight too
+        # small to count; on its own land in full.
+        self.assertAlmostEqual(float(weight_b[50, 117 - 80] / cover_b[50, 117 - 80]), territory.ROUND, places=4)
+        self.assertGreaterEqual(float(weight_b[50, 180 - 80]), float(cover_b[50, 180 - 80]))
+
+    def test_the_zone_whose_own_land_is_nearer_has_the_land_between(self):
+        land = np.ones((100, 200), np.float32)
+        a, b = framed_zone((0, 0, 200, 100), (10, 50)), framed_zone((0, 0, 200, 100), (150, 190))
+        (cover_a, _), (cover_b, _) = territory.territories([a, b], np.zeros((100, 200), np.float32), land, 4.0, 1)
+        self.assertGreater(cover_a[50, 75], 0.9)
+        self.assertLess(cover_b[50, 75], 0.1)
+        self.assertGreater(cover_b[50, 125], 0.9)
+
+    def test_the_hand_over_between_two_zones_is_as_wide_as_its_world_units(self):
+        def band(unit):
+            land = np.ones((100, 200), np.float32)
+            zones = [framed_zone((0, 0, 200, 100), (10, 50), unit), framed_zone((0, 0, 200, 100), (150, 190), unit)]
+            (cover, _), _ = territory.territories(zones, np.zeros(land.shape, np.float32), land, unit, 1)
+            row = cover[50, 60:140]                                          # between their own lands
+            return int(((row > 0.1) & (row < 0.9)).sum())
+        # Shared by how much nearer, over TERR_BLEND (3 world units): from 90 % to 10 % of the place while that goes
+        # from -3 ln 9 to 3 ln 9 world units, which is 3 ln 9 of them across, as each step brings one nearer by two.
+        self.assertAlmostEqual(band(2.0), 3 * np.log(9) * 2, delta=2)
+        self.assertAlmostEqual(band(4.0), 3 * np.log(9) * 4, delta=2)
+
+    def test_on_its_own_land_a_zone_counts_more_the_deeper_inside_in_world_units(self):
+        land = np.ones((100, 120), np.float32)
+        for unit in (2.0, 4.0):
+            (cover, weight), = territory.territories([framed_zone((0, 0, 120, 100), (10, 50), unit)],
+                                                     np.zeros(land.shape, np.float32), land, 4.0, 1)
+            # 20 pixels from the edge of its own land, OWN_BLEND being one world unit.
+            self.assertAlmostEqual(float(weight[50, 30] / cover[50, 30]), np.exp(20 / unit), delta=np.exp(20 / unit) * 0.01)
+
+    def test_a_coarser_grid_shares_the_same_way(self):
+        def covers(factor):
+            land = np.ones((100 // factor, 200 // factor), np.float32)
+            zones = [framed_zone((0, 0, 120, 100), (60, 100)), framed_zone((80, 0, 200, 100), (170, 190))]
+            return territory.territories(zones, np.zeros(land.shape, np.float32), land, 4.0 / factor, factor)
+        for (fine, _), (coarse, _) in zip(covers(1), covers(2)):
+            self.assertLess(float(np.abs(fine - coarse)[10:-10, 10:-10].mean()), 0.03)
+
+    def test_a_zone_fading_out_at_its_frame_leaves_the_place_to_the_next_not_to_the_ground(self):
+        land = np.ones((100, 200), np.float32)
+        a, b = framed_zone((0, 0, 120, 100), (60, 100)), framed_zone((80, 0, 200, 100), (170, 190))
+        (cover_a, _), (cover_b, _) = territory.territories([a, b], np.zeros((100, 200), np.float32), land, 4.0, 1)
+        # Near A's frame, A's own land the nearer: A shows only as much as its fading painting can, B the rest.
+        self.assertLess(cover_a[50, 112], 0.5)
+        self.assertGreater(cover_a[50, 112] + cover_b[50, 112 - 80], 0.97)
+
+    def test_two_zones_each_showing_part_of_a_place_are_not_drawn_one_over_the_other(self):
+        laid = [(None, (np.s_[0:1, 0:2], np.s_[0:1, 0:2]))] * 2
+        avail = [np.full((1, 2), 0.5, np.float32)] * 2
+        claims = [np.array([[0.5, 0.25]], np.float32), np.array([[0.02, 0.25]], np.float32)]
+        a, b = territory.share(laid, avail, claims, (1, 2))
+        self.assertTrue(np.allclose(a + b, 0.5, atol=1e-5))                # as much as the most available, no more
+        self.assertGreater(a[0, 0], 0.45)                                   # nearly all the nearer one's
+        self.assertTrue(np.allclose([a[0, 1], b[0, 1]], 0.25, atol=1e-5))   # equal claims, equal shares
+
+    def test_a_city_outweighs_the_painting_round_a_zone_not_its_own_land(self):
+        land = np.ones((100, 120), np.float32)
+        (cover, weight), = territory.territories([framed_zone((0, 0, 120, 100), (10, 50))], np.zeros((100, 120), np.float32),
+                                                 land, 4.0, 1)
+        city = build_world.CITY                     # a city's weight where it covers whole
+        self.assertLess(float(weight[50, 80]), city * cover[50, 80])        # its painting round it: the city's
+        self.assertGreater(float(weight[50, 30]), city * 10)                # its own land: its own
 
     def test_the_land_round_a_zone_gives_way_to_a_city(self):
         land = np.ones((100, 120), np.float32)
@@ -325,7 +389,7 @@ class Unzoned(unittest.TestCase):
         self.assertEqual(drawn_.shape, (40, 60))
         self.assertGreater(drawn_[15, 15], 0.99)
         self.assertEqual(drawn_[35, 55], 0.0)                               # past its box
-        self.assertAlmostEqual(float(layer.weight[60, 60]), float(layer.cover[60, 60]), places=5)
+        self.assertAlmostEqual(float(layer.weight[60, 60]), float(layer.cover[60, 60]) * territory.ROUND, places=5)
 
     def test_a_piece_is_laid_over_as_far_as_its_alpha_goes(self):
         into = np.full((10, 10), 0.5, np.float32)
