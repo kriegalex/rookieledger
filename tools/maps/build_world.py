@@ -12,7 +12,9 @@ rectangle of the one above it. This puts them all on one canvas, the world's, wh
   land it is has it: a zone's own land is what its explored pieces cover. Elsewhere each counts for as much as the
   place is deep inside its picture, so that one hands over to the next without a line. A city's map, one with no
   explored pieces of its own, is not laid over the zone it lies inside: it is another kind of drawing. One that
-  reaches out of its zone (Orgrimmar, Stormwind) is laid, as its zone's map leaves its place bare;
+  reaches out of its zone (Orgrimmar, Stormwind) is laid, as its zone's map leaves its place bare. Under the zones'
+  pictures and between them lies the ground (ground.py): land as the zones' blank parchment, cut along the coast,
+  and sea as the parchment they paint their sea on, nothing out of focus;
 - in between, a mix of the two, so that zooming in dissolves the world's map into the zones';
 - closest of all, one zoom further than the zones' pictures hold, the game's minimap over the zones' own land: the
   ground as the game shows it from above, which is where the detail of a close view comes from.
@@ -22,15 +24,17 @@ canvas's size and, per continent and zone, its name and its box on the canvas, w
 API (a zone and a position in it) into a point of the world. The closest zoom has tiles only where there is land:
 world.json lists them (`deep`).
 
-Needs Pillow and numpy. The art is Blizzard's; this only arranges it.
+Needs Pillow, numpy and scipy. The art is Blizzard's; this only arranges it.
 """
 import argparse, json, struct, sys
 from functools import lru_cache
 from pathlib import Path
 import numpy as np
 from PIL import Image, ImageChops, ImageFilter
+from scipy import ndimage
 sys.path.insert(0, str(Path(__file__).absolute().parent))
 from gamedata import GameData
+import ground
 
 AZEROTH = 947                       # the world's map of the interface
 CONTINENTS = {1414: 1, 1415: 0}     # a continent's map of the interface -> the game's id of its world
@@ -42,9 +46,6 @@ ZONE_EDGE = 0.16                    # of a zone picture's shorter side: how deep
 ZONE_POWER = 3                      # how fast it loses to a neighbour towards its edge
 CONTINENT_EDGE = 0.12               # the same for a continent's picture over the world's
 FRAME = 0.05                        # of a continent's picture, at each side: its parchment frame
-BLUR = 16                           # pixels: how far out of focus the far picture is under the zones
-GRAIN = 7                           # of 255: how strong the paper's grain over it is
-STROKE = 13                         # pixels of a world's or continent's picture: strokes thinner than this are lettering
 OTHERS = 0.02                       # how much a zone's picture counts outside the zone's own land, of what it counts on it
 SHORE = 9                           # pixels of a zone's picture: how far past its explored pieces its own land goes
 ADT = 1600 / 3                      # yards: the side of a square of the game's terrain, which is one minimap tile
@@ -53,6 +54,7 @@ FAR, NEAR = 1300, 4000              # canvas widths in pixels: at FAR or less th
                                     # the zones in full
 BAND = 512                          # rows composed at once
 QUALITY = 82
+QUARTER = 4                         # the ground's land and sea colour are worked out on a canvas this many times smaller
 
 
 def region(row):
@@ -142,15 +144,16 @@ class World:
         into.alpha_composite(piece, at)
         return piece
 
-    def picture(self, ui_map, with_land=False):
-        """The map of the interface as the game draws it once every part of it is explored. with_land: also, as a
-        second value, the zone's own land in it (0 to 255 per pixel): what its explored pieces cover."""
+    def picture(self, ui_map, with_land=False, explored=True):
+        """The map of the interface as the game draws it once every part of it is explored, or, not `explored`, before
+        any is. with_land: also, as a second value, the zone's own land in it (0 to 255 per pixel): what its explored
+        pieces cover."""
         art = self.art[ui_map]
         layer = self.layers[art]
         width, height = int(layer["LayerWidth"]), int(layer["LayerHeight"])
         image, land = Image.new("RGBA", (width, height)), Image.new("L", (width, height))
         self._paste(image, self.tiles[art], width, height)
-        for overlay in self.overlays.get(art, ()):
+        for overlay in self.overlays.get(art, ()) if explored else ():
             rows = self.overlay_tiles.get(overlay["ID"])
             w, h = int(overlay["TextureWidth"]), int(overlay["TextureHeight"])
             if rows and w and h:
@@ -235,28 +238,51 @@ def shared(base, layers):
             Image.fromarray(np.clip(lands * 255 + 0.5, 0, 255).astype(np.uint8), "L"))
 
 
-def unlettered(picture):
-    """The picture without its thin dark strokes: the large lettering of the world's and the continents' maps, which
-    under the zones would show cut off wherever a zone ends. Its coasts lose their hatching with it."""
-    return picture.filter(ImageFilter.MaxFilter(STROKE)).filter(ImageFilter.MinFilter(STROKE))
-
-
-def grained(picture):
-    """The picture with a paper's grain over it, in two sizes: what is out of focus then reads as paper seen close,
-    not as a picture enlarged. The same grain at every build."""
-    random = np.random.default_rng(947)
-    width, height = picture.size
-    fine = random.normal(0, GRAIN, (height, width)).astype(np.float32)
-    coarse = Image.fromarray(random.normal(0, GRAIN, (height // 4 + 1, width // 4 + 1)).astype(np.float32), "F")
-    coarse = np.asarray(coarse.resize((width, height), Image.Resampling.BICUBIC), np.float32)
-    out = np.asarray(picture, np.float32) + (fine * 0.6 + coarse)[..., None]
-    return Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8), "RGB")
+def underground(world, far, continent_layers, owned, zones):
+    """The ground under the zones' pictures (ground.py): land as the zones' blank parchment, the rest sea. Land is
+    what a continent's own map draws as land, the zones' own land and the islands only the world's map draws.
+    continent_layers: {continent: its Layer on the far picture}. owned: [(box, own land)] of the zones. zones: {zone:
+    (continent, box)}."""
+    size = (world.width, world.height)
+    small = (-(-world.width // QUARTER), -(-world.height // QUARTER))
+    land = np.asarray(Image.fromarray(ground.islands(world.picture(AZEROTH), ground.WORLD_ISLANDS), "F").resize(
+        small, Image.Resampling.BILINEAR))
+    land = np.clip(land, 0, 1)
+    for continent, layer in continent_layers.items():
+        art = world.picture(continent)
+        height, width = layer.pixels.shape[:2]
+        to_art = lambda x, y: ((x - layer.left) / width * art.width, (y - layer.top) / height * art.height)
+        mine = np.zeros((art.height, art.width), bool)
+        for box, own in owned:
+            (x0, y0), (x1, y1) = to_art(box[0], box[1]), to_art(box[2], box[3])
+            x0, y0, x1, y1 = round(x0), round(y0), round(x1), round(y1)
+            if x1 - x0 < 2 or y1 - y0 < 2 or x1 <= 0 or y1 <= 0 or x0 >= art.width or y0 >= art.height:
+                continue
+            piece = np.asarray(own.resize((x1 - x0, y1 - y0), Image.Resampling.NEAREST)) > 127
+            X0, Y0, X1, Y1 = max(0, x0), max(0, y0), min(art.width, x1), min(art.height, y1)
+            mine[Y0:Y1, X0:X1] |= piece[Y0 - y0:Y1 - y0, X0 - x0:X1 - x0]
+        # The zones' own land counts too: an island of a zone (Teldrassil) can be too pale for land_of.
+        theirs = np.maximum(ground.land_of(art, mine), ndimage.gaussian_filter(mine.astype(np.float32), 1.5))
+        left, top = layer.left // QUARTER, layer.top // QUARTER
+        w, h = max(1, round(width / QUARTER)), max(1, round(height / QUARTER))
+        piece = np.asarray(Image.fromarray(theirs, "F").resize((w, h), Image.Resampling.BILINEAR))
+        X0, Y0, X1, Y1 = max(0, left), max(0, top), min(small[0], left + w), min(small[1], top + h)
+        land[Y0:Y1, X0:X1] = np.maximum(land[Y0:Y1, X0:X1], piece[Y0 - top:Y1 - top, X0 - left:X1 - left])
+    field = ground.sea_field(far.resize(small, Image.Resampling.LANCZOS), land)
+    field = Image.fromarray(np.clip(field + 0.5, 0, 255).astype(np.uint8), "RGB").resize(size, Image.Resampling.BICUBIC)
+    coast = ground.crisp(Image.fromarray(np.clip(land * 255 + 0.5, 0, 255).astype(np.uint8), "L").resize(
+        size, Image.Resampling.BICUBIC))
+    westfall = world.picture(ground.WESTFALL, explored=False)
+    box = zones[ground.WESTFALL][1]
+    paper = ground.parchment(westfall, ground.PAPER_PATCH, ground.PAPER_GRAIN)
+    sea = ground.parchment(westfall, ground.SEA_PATCH, ground.SEA_GRAIN)
+    return ground.compose(field, coast, paper, sea, (box[2] - box[0]) / westfall.width)
 
 
 def pictures(world):
     """(the world from far, the world from near, the zones' own land on it, {continent: box}, {zone: (continent, box)})."""
     size = (world.width, world.height)
-    far_layers, plain_layers, near_layers, continents, zones = [], [], [], {}, {}
+    far_layers, near_layers, owned, continents, zones = {}, [], [], {}, {}
     for continent, game_world in CONTINENTS.items():
         extent = world.rect(continent, game_world)
         box = world.box(game_world, extent)
@@ -265,21 +291,17 @@ def pictures(world):
         # never its frame, which the world's map has around itself already.
         inside = (max(FRAME, (land[0] - box[0]) / (box[2] - box[0])), max(FRAME, (land[1] - box[1]) / (box[3] - box[1])),
                   min(1 - FRAME, (land[2] - box[0]) / (box[2] - box[0])), min(1 - FRAME, (land[3] - box[1]) / (box[3] - box[1])))
-        far_layers.append(Layer(world.picture(continent), box, CONTINENT_EDGE, 1, inside))
-        plain_layers.append(Layer(unlettered(world.picture(continent)), box, CONTINENT_EDGE, 1, inside))
+        far_layers[continent] = Layer(world.picture(continent), box, CONTINENT_EDGE, 1, inside)
         rects = {zone: world.rect(zone, game_world) for zone in world.zones(continent)}
         for zone, rect in rects.items():
             zone_box = world.box(game_world, rect)
             zones[zone] = (continent, zone_box)
+            picture, own = world.picture(zone, with_land=True)
+            owned.append((zone_box, own))
             if not (world.city(zone) and world.inside(zone, rects)):
-                picture, land = world.picture(zone, with_land=True)
-                near_layers.append(Layer(picture, zone_box, ZONE_EDGE, ZONE_POWER, land=land))
-    lanczos = Image.Resampling.LANCZOS
-    far = shared(world.picture(AZEROTH).resize(size, lanczos), far_layers)[0]
-    # Under the zones, the same without its lettering, out of focus and with a paper's grain: between two zones its
-    # colours carry on, land as land and sea as sea.
-    plain = shared(unlettered(world.picture(AZEROTH)).resize(size, lanczos), plain_layers)[0]
-    near, land = shared(grained(plain.filter(ImageFilter.GaussianBlur(BLUR))), near_layers)
+                near_layers.append(Layer(picture, zone_box, ZONE_EDGE, ZONE_POWER, land=own))
+    far = shared(world.picture(AZEROTH).resize(size, Image.Resampling.LANCZOS), list(far_layers.values()))[0]
+    near, land = shared(underground(world, far, far_layers, owned, zones), near_layers)
     return far, near, land, continents, zones
 
 
