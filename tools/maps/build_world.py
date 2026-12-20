@@ -513,16 +513,17 @@ def cut_deep(world, near, land, folder, zoom, places=None):
     return written
 
 
-def apart(world, ui_map, game_world):
+def apart(world, ui_map, game_world, with_ground=True):
     """A map drawn apart from the canvas: (its picture as big as SCALE makes it, its land on it, the place of its
     world, (x, y) in yards, that a pixel of it shows, and backwards, the pixel of a place). Its land is where its
-    minimap shows ground: Zéphras's explored pieces are round patches of fog, which reach far past its coast."""
+    minimap shows ground (Zéphras's explored pieces are round patches of fog, which reach far past its coast), or
+    None, not `with_ground`: its minimap is then not read."""
     min_x, min_y, max_x, max_y = world.rect(ui_map, game_world)
     size = (round((max_y - min_y) * SCALE), round((max_x - min_x) * SCALE))
     picture = world.picture(ui_map).resize(size, Image.Resampling.LANCZOS)
     yards = lambda px, py: (max_x - py / size[1] * (max_x - min_x), max_y - px / size[0] * (max_y - min_y))
     pixel = lambda x, y: ((max_y - y) / (max_y - min_y) * size[0], (max_x - x) / (max_x - min_x) * size[1])
-    return picture, ground_of(world, game_world, size, pixel), yards, pixel
+    return picture, ground_of(world, game_world, size, pixel) if with_ground else None, yards, pixel
 
 
 def ground_of(world, game_world, size, pixel):
@@ -534,7 +535,10 @@ def ground_of(world, game_world, size, pixel):
         x1, y1 = (round(v) for v in pixel((31 - row) * ADT, (31 - column) * ADT))
         if x1 <= max(x0, 0) or y1 <= max(y0, 0) or x0 >= size[0] or y0 >= size[1]:
             continue
-        square = Image.open(world.data.texture(file_id)).convert("L").resize((x1 - x0, y1 - y0), Image.Resampling.BOX)
+        try:
+            square = Image.open(world.data.texture(file_id)).convert("L").resize((x1 - x0, y1 - y0), Image.Resampling.BOX)
+        except LookupError:                   # (a square the game's files do not have, as cut_deep skips it)
+            continue
         a, b = max(x0, 0), max(y0, 0)
         piece = np.asarray(square)[b - y0:min(y1, size[1]) - y0, a - x0:min(x1, size[0]) - x0] > VOID
         shown[b:b + piece.shape[0], a:a + piece.shape[1]] |= piece
@@ -605,7 +609,8 @@ def main():
     rounded = lambda box: [round(v, 1) for v in box]
     maps_apart, pixels = {}, {}
     for ui_map, game_world in APART.items():
-        picture, own, yards, pixels[game_world] = apart(world, ui_map, game_world)
+        # (its minimap, as the canvas's, read from an install only)
+        picture, own, yards, pixels[game_world] = apart(world, ui_map, game_world, with_ground=bool(args.install))
         folder = args.out / "tiles" / str(ui_map)
         highest = cut(picture, picture, folder)
         maps_apart[ui_map] = {"name": world.maps[ui_map]["Name_lang"], "size": picture.size, "max_zoom": highest,
