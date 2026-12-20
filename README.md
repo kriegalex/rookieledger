@@ -374,9 +374,13 @@ python3 -m http.server 8080 --directory build/site                              
   own language; without `--install` the textures are downloaded, in English, from wago.tools, which refuses more
   than a hundred or so in a row.
 - The tables (zones, their rectangles, item names) come from wago.tools for the client build named in
-  `tools/maps/gamedata.py`, and are kept in the cache folder, `build/cache`, which Git ignores. That folder also
-  keeps every monster name read so far (`creatures.<language>.json`): the game empties its own cache when it is
-  updated, so keep the folder from one build to the next.
+  `tools/maps/gamedata.py`, and are kept in the cache folder, `build/cache`, which Git ignores. The textures are
+  kept there too, per client build (`blp-<build>-<language>`, the install's build): an older build's folder can be
+  deleted. The build says so when the install is newer than the tables, and stops before its work, naming them,
+  when the game's files no longer agree with what it places by hand: the islands only the world's map draws,
+  Gilneas's land, the stretch of Westfall's map its parchment comes from, the airships' paths and docks. The cache
+  folder also keeps every monster name read so far (`creatures.<language>.json`): the game empties its own cache
+  when it is updated, so keep the folder from one build to the next.
 - At the closest zoom the ground itself shows over each zone's own land: the game's minimap, which the build takes
   from the install square by square. Without `--install` there is no such zoom.
 - No name on the page comes from what members upload. Items are named from the game's tables. Those hold no

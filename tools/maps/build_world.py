@@ -365,13 +365,18 @@ def place(into, piece, box, alpha=None, factor=QUARTER):
             into[part] = into[part] * (1 - a) + piece[mine] * a
 
 
-def unzoned(world):
-    """(Gilneas's map, its box on the canvas, its land, how far in from its frame it shows): the last two 0 to 1 over
-    its map."""
+def gilneas(world):
+    """Gilneas's map, 1002 by 668, from its tiles."""
     art = Image.new("RGB", (4 * GRID, 3 * GRID))
     for i, file_id in enumerate(GILNEAS["files"]):
         art.paste(Image.open(world.data.texture(file_id)).convert("RGB"), ((i % 4) * GRID, (i // 4) * GRID))
-    art = art.crop((0, 0, 1002, 668))
+    return art.crop((0, 0, 1002, 668))
+
+
+def unzoned(world):
+    """(Gilneas's map, its box on the canvas, its land, how far in from its frame it shows): the last two 0 to 1 over
+    its map."""
+    art = gilneas(world)
     left, top, right, bottom = GILNEAS["box"]
     box = (left * world.width, top * world.height, right * world.width, bottom * world.height)
     land = ground.seeded_land(art, GILNEAS["seeds"]).astype(np.float32)
@@ -580,19 +585,53 @@ def ground_of(world, game_world, size, pixel):
     return Image.fromarray((ndimage.gaussian_filter(shown.astype(np.float32), 1.5) * 255).round().astype(np.uint8))
 
 
+def stops(world, path):
+    """(the game's world of an airship path's end on a continent, its end there in yards, the map apart of its other
+    end, its other end in yards). A path's ends are its nodes where the airship waits (a Delay). LookupError when the
+    game's tables no longer have them."""
+    ends = {int(r["ContinentID"]): (float(r["Loc_0"]), float(r["Loc_1"]))
+            for r in world.data.table("TaxiPathNode") if int(r["PathID"]) == path and int(r["Delay"])}
+    here = [w for w in ends if w in CONTINENTS.values()]
+    there = [m for m, w in APART.items() if w in ends]
+    if not here or not there:
+        raise LookupError(f"airship path {path}: no stop on a continent and on a map apart")
+    return here[0], ends[here[0]], there[0], ends[APART[there[0]]]
+
+
 def docks(world, pixels):
     """The airships' two ends: [{"world": (x, y) on the canvas, "zone": the zone of that dock, "apart": the map of the
     interface it goes to, "at": (x, y) on that map's picture}]. pixels: {game's world: the pixel of a place of it, on
-    its picture}. A path's ends are its nodes where the airship waits (a Delay)."""
+    its picture}."""
     ends = []
     for path, zone in AIRSHIPS.items():
-        stops = {int(r["ContinentID"]): (float(r["Loc_0"]), float(r["Loc_1"]))
-                 for r in world.data.table("TaxiPathNode") if int(r["PathID"]) == path and int(r["Delay"])}
-        here = next(w for w in stops if w in CONTINENTS.values())
-        there, ui_map = next((w, m) for m, w in APART.items() if w in stops)
-        x, y = stops[here]
-        ends.append({"world": world.box(here, (x, y, x, y))[:2], "zone": zone, "apart": ui_map, "at": pixels[there](*stops[there])})
+        here, (x, y), ui_map, there = stops(world, path)
+        ends.append({"world": world.box(here, (x, y, x, y))[:2], "zone": zone, "apart": ui_map,
+                     "at": pixels[APART[ui_map]](*there)})
     return ends
+
+
+def unmatched(world):
+    """What the game's files no longer agree with of what the build places by hand, as lines to tell: the islands'
+    and Gilneas's points off their land, Westfall's stretches off its map or its paper off its land, an airship's
+    path or the zone of its dock gone. Quick, and run before the minutes of the build."""
+    wrong = [f"ground.WORLD_ISLANDS: {point} finds no island"
+             for point in ground.lost_islands(world.picture(AZEROTH), ground.WORLD_ISLANDS)]
+    wrong += [f"GILNEAS seeds: {point} is not on land" for point in ground.off_land(gilneas(world), GILNEAS["seeds"])]
+    westfall = world.picture(ground.WESTFALL, explored=False)
+    if ground.off_parchment(westfall, ground.PAPER_PATCH):
+        wrong.append(f"ground.PAPER_PATCH: {ground.PAPER_PATCH} is not on Westfall's land")
+    top, left, bottom, right = ground.SEA_PATCH
+    if not (0 <= left < right <= westfall.width and 0 <= top < bottom <= westfall.height):
+        wrong.append(f"ground.SEA_PATCH: {ground.SEA_PATCH} is not on Westfall's map")
+    zones = {zone for continent in CONTINENTS for zone in world.zones(continent)}
+    for path, zone in AIRSHIPS.items():
+        try:
+            stops(world, path)
+        except LookupError as error:
+            wrong.append(f"AIRSHIPS: {error}")
+        if zone not in zones:
+            wrong.append(f"AIRSHIPS: the dock of path {path}, zone {zone}, is no zone of a continent")
+    return wrong
 
 
 def cut(far, near, folder):
@@ -635,6 +674,9 @@ def main():
                                                  "from it, not downloaded")
     args = ap.parse_args()
     world = World(GameData(args.cache, args.install))
+    wrong = unmatched(world)
+    if wrong:
+        sys.exit("The game's files no longer agree with what tools/maps places by hand:\n  " + "\n  ".join(wrong))
     far, near, land, continents, zones = pictures(world)
     args.out.mkdir(parents=True, exist_ok=True)
     top = cut(far, near, args.out / "tiles")
