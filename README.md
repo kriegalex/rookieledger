@@ -369,7 +369,10 @@ python3 -m http.server 8080 --directory build/site                              
   the blank parchment of the zones' maps, cut along the coast the continents' maps draw, and sea as the parchment
   the zones' maps paint their sea on, in the colour the zones paint it near them and the world's map further out.
   Nothing is out of focus. The tiles of the far zooms hold the world's map, those of the close zooms the zones', and
-  the page dissolves one into the other as it zooms. Zéphras, whose world is on no continent, is drawn apart: its
+  the page dissolves one into the other as it zooms. world.json also says which zone's map shows most at each
+  place, on a grid of 16-pixel cells, so that the zone the page names under the pointer is the one drawn there. On
+  mountains between two zones, where neither map has explored pieces, that can be a neighbour of the zone the game
+  puts the place in. Zéphras, whose world is on no continent, is drawn apart: its
   map at the canvas's scale in `tiles/2521/`, with its minimap closest in where that minimap shows ground, and
   world.json describes it under `apart` and its airships' two ends under `docks`. The install gives the art in its
   own language; without `--install` the textures are downloaded, in English, from wago.tools, which refuses more
