@@ -24,12 +24,12 @@ rectangle of the one above it. This puts them all on one canvas, the world's, wh
 The result is cut into the tiles a web map loads (tiles/<zoom>/<x>/<y>.webp). world.json says where things are: the
 canvas's size and, per continent and zone, its name and its box on the canvas, which is what turns a place of the
 API (a zone and a position in it) into a point of the world. The boxes of neighbours overlap, so world.json also
-gives which zone each place of the canvas is, on a grid of OWNER_CELL pixels (`owners`): the zone whose picture
-shows most there, which is what the page names under the pointer. The closest zoom has tiles only where there is
-land: world.json lists them (`deep`). Its `version` changes whenever a tile does: the page asks for the tiles under
-it, so that a page which loaded world.json after a build was published does not take that build's tiles from its
-cache for an earlier one's. (The host ignores the query: a page left open across a publication still asks for the
-new tiles under the old version, and a browser can keep them under it for the hour the host lets it.)
+gives which zone each place of the canvas is, on a grid of OWNER_CELL pixels (`owners`): the city it is in or the
+zone whose picture shows most there, which is what the page names under the pointer. The closest zoom has tiles only
+where there is land: world.json lists them (`deep`). Its `version` changes whenever a tile does: the page asks for
+the tiles under it, so that a page which loaded world.json after a build was published does not take that build's
+tiles from its cache for an earlier one's. (The host ignores the query: a page left open across a publication still
+asks for the new tiles under the old version, and a browser can keep them under it for the hour the host lets it.)
 
 A map whose world lies on no continent, Zéphras, is drawn apart, as OpenMap draws it: its own picture, the map as
 the game draws it, at the canvas's scale, cut into its own tiles (tiles/<map>/<zoom>/<x>/<y>.webp) with its minimap
@@ -38,7 +38,7 @@ canvas and where it lands on the map apart, so that the page can take one from t
 
 Needs Python 3.14 or later, Pillow, numpy and scipy. The art is Blizzard's; this only arranges it.
 """
-import argparse, hashlib, json, multiprocessing, os, struct, sys
+import argparse, hashlib, json, math, multiprocessing, os, struct, sys
 from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, wait
 from functools import lru_cache
 from pathlib import Path
@@ -434,7 +434,7 @@ def pictures(world):
     """(the world from far, the world from near, the zones' own land on it, {continent: box}, {zone: (continent, box)},
     whose each place is: owners)."""
     size = (world.width, world.height)
-    far_layers, laid, owned, continents, zones = {}, [], [], {}, {}
+    far_layers, laid, owned, continents, zones, cities_at = {}, [], [], {}, {}, {}
     for continent, game_world in CONTINENTS.items():
         extent = world.rect(continent, game_world)
         box = world.box(game_world, extent)
@@ -450,6 +450,8 @@ def pictures(world):
             zone_box = world.box(game_world, rect)
             zones[zone] = (continent, zone_box)
             city = world.city(zone)
+            if city:
+                cities_at[zone] = zone_box
             if city and world.inside(zone, rects):
                 continue
             picture, own, base = world.picture(zone, with_land=True, with_base=True)
@@ -482,14 +484,16 @@ def pictures(world):
     drawn = [(zone, Layer(picture, box, 0, 1, land=own, through=cover, weight=weight))
              for (zone, picture, own, box, _), (cover, weight) in zip(zone_maps, shares)] + cities
     near_layers = [layer for _, layer in drawn] + [unzoned_map]
-    owner = owners(drawn, land.shape)
+    owner = owners(drawn, land.shape, cities_at)
     near, land = shared(underground(world, far, land, near_layers, zones), near_layers)
     return far, near, land, continents, zones, owner
 
 
-def owners(drawn, shape, factor=QUARTER):
-    """Whose each place of the canvas is, on a grid `factor` times coarser (`shape`): the zone whose picture counts
-    most there of those that cover it at least COVERED, or 0 where none does. drawn: [(zone, Layer)]."""
+def owners(drawn, shape, cities, factor=QUARTER):
+    """Whose each place of the canvas is, on a grid `factor` times coarser (`shape`): a city's inside its box, less
+    CITY_EDGE of its shorter side at each side, since the game puts a city's places in the city, drawn or not, where
+    the map of the zone round it, which draws the city too, counts more; elsewhere the zone whose picture counts most
+    there of those that cover it at least COVERED; 0 where none does. drawn: [(zone, Layer)]; cities: {zone: box}."""
     best, who = np.zeros(shape, np.float32), np.zeros(shape, np.int32)
     for zone, layer in drawn:
         height, width = layer.weight.shape
@@ -502,15 +506,23 @@ def owners(drawn, shape, factor=QUARTER):
         more = counts > best[part]
         best[part] = np.where(more, counts, best[part])
         who[part] = np.where(more, zone, who[part])
+    for zone, (left, top, right, bottom) in cities.items():
+        margin = CITY_EDGE * min(right - left, bottom - top)
+        x0, y0 = max(0, math.ceil((left + margin) / factor)), max(0, math.ceil((top + margin) / factor))
+        who[y0:math.floor((bottom - margin) / factor), x0:math.floor((right - margin) / factor)] = zone
     return who
 
 
 def owner_rows(who, cell, factor=QUARTER):
-    """owners' grid as world.json gives it, `cell` canvas pixels a cell, each taken at its middle: per row, the zones
-    along it and how many cells each holds, [zone, cells, zone, cells, ...]."""
-    step = max(1, cell // factor)
+    """owners' grid as world.json gives it, `cell` canvas pixels a cell (a multiple of `factor`), each taken near its
+    middle, or as near as the canvas reaches for a cell it ends inside: per row, the zones along it and how many
+    cells each holds, [zone, cells, zone, cells, ...]."""
+    if cell % factor:
+        raise ValueError(f"a cell of {cell} pixels is no whole number of the grid's {factor}")
+    step = cell // factor
+    taken = lambda n: np.minimum(np.arange(-(-n // step)) * step + step // 2, n - 1)
     rows = []
-    for row in who[step // 2::step, step // 2::step]:
+    for row in who[np.ix_(taken(who.shape[0]), taken(who.shape[1]))]:
         starts = np.r_[0, np.flatnonzero(np.diff(row)) + 1]
         ends = np.r_[starts[1:], len(row)]
         rows.append([int(v) for start, end in zip(starts, ends) for v in (row[start], end - start)])
