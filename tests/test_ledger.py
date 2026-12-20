@@ -877,6 +877,8 @@ class Addon(unittest.TestCase):
             written = saved["RookieLedgerGroup"]
             self.assertEqual((len(lines), lines[-1][0]), (len(written["l"]), written["n"]))
             self.assertGreater(len(lines), 3000)
+            # Fishing casts are lines of the same log, which a site of any version keeps as they are.
+            self.assertEqual(sum(" F " in line for _, line in lines), 16)
             self.assertNotIn("RookieLedgerGroup", json.dumps(own))
 
 
