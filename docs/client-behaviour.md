@@ -25,9 +25,11 @@ answer to a saved variable. They record nothing in the ledger. To repeat an obse
 of the file. Sections 6 and 7 come from playing with the addon and reading its saved files afterwards. Section 10 comes
 from a line typed in chat that prints the three events with the skill, read off a screenshot. Section 11 comes from
 a probe of the same kind, run by one member of a group of three on build 71037, and from the log of groups
-(`Group.lua`) that two members of the same groups uploaded with their records.
+(`Group.lua`) that two members of the same groups uploaded with their records. Section 12 comes from
+[`tools/FishProbe.lua`](../tools/FishProbe.lua), run alone on build 71139, and from the log of groups of one member
+who fished in a group on build 71309.
 
-Section 11 apart, nothing here was observed in a group, in a dungeon or outside that starting zone.
+Sections 11 and 12 apart, nothing here was observed in a group, in a dungeon or outside that starting zone.
 
 ## 1. Kills and deaths
 
@@ -269,6 +271,43 @@ takes its coin (`Scan.lua`): only one member can, and that member's window holds
 corpse without coin is counted by nobody. Under another loot method and in a raid it counts nothing. In every group
 it also writes down what it is told, one line per death, window, roll and chat line about loot (`Group.lua`).
 
+## 12. Fishing
+
+Two sources, both with the French client:
+
+- the probe, alone on build 71139: 20 casts in open water, in Stormwind harbour, Darkshore and Desolace, 18 of them
+  catches and 2 fish that got away, at skill 126 to 133, without a lure;
+- the log of groups of one member, on build 71309: 60 catches in open water in a group of two or three under group
+  loot, in Tanaris, Stranglethorn Vale, Feralas, Desolace and Swamp of Sorrows.
+
+What the client tells of a cast:
+
+- Fishing is a channel: `UNIT_SPELLCAST_CHANNEL_START` and `UNIT_SPELLCAST_CHANNEL_STOP`, without a cast GUID. In
+  open water `UNIT_SPELLCAST_SENT` names no target, and the soft-interact target stays empty.
+- `GetProfessionInfo` gives Fishing's rank, the most that rank can reach and a bonus: 126, 150 and 0 without a lure.
+- A skill point (`CHAT_MSG_SKILL`) comes with `CHANNEL_STOP`, before the catch's `LOOT_READY`: it belongs to the
+  catch the rank was read before.
+- A fish that gets away comes as `UI_INFO_MESSAGE` type 418 with the text of `ERR_FISH_ESCAPED`, not as
+  `UI_ERROR_MESSAGE`, 0.2 to 0.3 s before `CHANNEL_STOP`. No loot window follows, and no skill point (2 cases).
+- From the cast to its window: 8 to 25 s alone. In the group, two catches came 6.9 s and 7.8 s apart.
+- `GetGameTime` gave the same hour as the computer's clock. The player's buffs are read with their spell ids.
+
+What a fishing window says of itself:
+
+- `IsFishingLoot()` is true for every fishing window (18) and false for every other (54).
+- Every slot names the bobber, world object 35591, as its source, a new one each cast: 18 of 18 windows alone, 64
+  slots in 60 windows in the group. No school of fish was fished, so whether a school's window names the school is
+  not known.
+- In the group, under group loot from uncommon up, no catch started a roll. All 64 slots were of common quality, no
+  junk among them; a quest fish (Nat Pagle's) shared its window with a fish 4 times, marked as a quest item.
+- After a flight into Swamp of Sorrows, `C_Map.GetBestMapForUnit` gave the continent (1415) as the player
+  arrived, and the zone (1435) two minutes later, at the next line of the group. Which of the two it gave at the
+  three catches in between is not known: the log of groups reads the map only at a change of zone or group.
+
+From these, the addon counts nothing of fishing yet. It leaves a fishing window out of the record, also while a
+gathering or skinning cast waits for its own window (`Scan.lua`), and writes one line per cast in the log of groups,
+alone or in a group (`Fish.lua`): what the record should hold is to be decided from those lines.
+
 ## Not verified
 
 Read elsewhere, not tried:
@@ -301,3 +340,7 @@ Never met:
 - In a group: anything under master loot, round robin or need before greed, or in a raid; whether a corpse whose
   owner leaves its coin in it is opened to the other members later.
 - Higher-level monsters, elites and bosses: whether they can hold nothing.
+- Fishing: a school of fish, a lure, the camp's Fishing Rack and Fishing Hut, and a click on the bobber before the
+  bite (`ERR_FISH_NOT_HOOKED`, and which event carries it); a cast begun again while the bobber is out (whether the
+  old channel's stop comes before or after the new one's start); the longest wait between a channel's stop and its
+  window; whether `GetProfessionInfo` shows a catch's skill point by the time its window opens.

@@ -20,6 +20,7 @@ Core.lua
 Record.lua
 Scan.lua
 Group.lua
+Fish.lua
 Figures.lua
 Tooltip.lua
 UI.lua
