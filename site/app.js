@@ -13,7 +13,7 @@ const DEEPEST = 5;                 // window pixels per pixel of the picture, at
 const GLIDE = 260;                 // milliseconds a zoom or a jump takes
 const AT_ONCE = 8;                 // tiles asked of the server at the same time
 const RETRIES = 4;                 // times a tile the server refused is asked for again
-const AGAIN = 30000;               // ms after which a tile refused every time is asked for again, if still in view
+const AGAIN = 30000;               // ms after which a tile refused every time is asked for again, when next drawn
 const CELL = 16;                   // window pixels: places of one kind nearer than this are drawn as one mark
 const DOCK = 11;                   // window pixels: the radius of an airship's dock
 // Pixels of the picture, which holds 0.22 a yard (tools/maps/build_world.py): veins gathered nearer than about 8 yards
@@ -887,8 +887,8 @@ function recalled() {
 
 // An address pasted or edited in the open page shows its view (the page's own rewriting of it fires no event).
 window.addEventListener("hashchange", () => {
-  const at = world && recalled();
-  if (at) show(at.id, at.to);
+  const asked = world && recalled();
+  if (asked) show(asked.id, asked.to);
 });
 
 async function start() {
@@ -909,7 +909,7 @@ async function start() {
       zones: { [id]: { name: map.name, box: [0, 0, ...map.size] } }, path: id + "/",
       docks: docks.filter((d) => String(d.apart) === id).map((d) => ({ x: d.at[0], y: d.at[1], to: "", at: d.world, zone: d.zone })) };
   }
-  // The world's buttons show the world, and glide on it; a map apart's shows it whole.
+  // The world's buttons show the world, and glide on it; a map apart's shows it as it was left, or whole once there.
   const onWorld = (box) => () => { if (sheet.id) show(""); goTo(box); };
   const whole = element("button", "Le monde");
   whole.addEventListener("click", onWorld([0, 0, ...world.size]));
@@ -926,9 +926,9 @@ async function start() {
   }
   // With no view in the address, the page opens on the whole world. The view is set before the first drawing, which
   // would otherwise ask for the tiles of a view no one sees.
-  const at = recalled();
-  if (at) sheet = sheets[at.id];
-  view = clamp(at ? at.to : { x: world.size[0] / 2, y: world.size[1] / 2, scale: 0 });
+  const asked = recalled();
+  if (asked) sheet = sheets[asked.id];
+  view = clamp(asked ? asked.to : { x: world.size[0] / 2, y: world.size[1] / 2, scale: 0 });
   resize();
   try {
     const elsewhere = await load();

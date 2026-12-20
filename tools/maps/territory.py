@@ -6,7 +6,13 @@ their names on it. It shows over its own territory (its land, a little past it, 
 past that, over what it paints round it, where no other zone's own land, city or map of that land is, its sea only
 near a coast. Several zones paint the same land round them: each claims it by how near its own land is, against the
 zones that reach there, and the claims are shared out, none taking more than it can show, so that where one zone's
-painting fades out at its frame the next takes over and where none reaches the ground shows. Where two zones' own land overlap, the one deeper inside its own has it.
+painting fades out at its frame the next takes over and where none reaches the ground shows. Where two zones' own
+land overlap, the one deeper inside its own has it.
+
+Where this is not OpenMap's: the claims are shared out with a cap (share()); a zone's sea is never found on its own
+land, and its frame is measured on its picture at full size, not through a smaller mask; the sea's lettering and
+compass roses are not masked out, nor is the land a zone yields to another (OpenMap's yielded land and island
+coasts); and the weights (ROUND, OWN_BLEND, and build_world's CITY) are this project's own.
 
 A world unit is a pixel of the world's map, which is 1002 of them across. The territories are worked out on a grid
 of the canvas (ground.py's land is on it), then each is brought back to its picture.
@@ -36,7 +42,7 @@ TERR_SEA = (12, 20)                 # world units off the coast where a zone's p
 ROUND = 0.01                        # how much a zone's painting of the land round it counts against a city's map or a
                                     # map of land no zone covers at the same place: on its own land it counts whole
 OWN_BLEND = 1                       # world units: where two zones' own land overlap, how fast the deeper one takes over
-FAR = 1e6
+UNREACHED = 1e6
 
 
 def smooth(t):
@@ -98,8 +104,9 @@ def grid_box(box, factor):
     return left, top, max(1, round((box[2] - box[0]) / factor)), max(1, round((box[3] - box[1]) / factor))
 
 
-def _window(shape, at):
-    """(the part of a grid a piece at `at` (left, top, width, height) falls on, the part of the piece on it)."""
+def on_grid(shape, at):
+    """(the part of a grid of `shape` a piece at `at` (left, top, width, height, as grid_box gives them) falls on,
+    the part of the piece on it), or None off the grid."""
     left, top, w, h = at
     x0, y0, x1, y1 = max(0, left), max(0, top), min(shape[1], left + w), min(shape[0], top + h)
     if x1 <= x0 or y1 <= y0:
@@ -139,21 +146,22 @@ def share(laid, avail, claims, shape):
     return given
 
 
-def territories(zones, others, land, unit, factor):
+def territories(zones, others, land, unit, factor, reach=None):
     """[(cover, weight)] of each zone, over its picture: how far it shows, and how much it counts where it and another
     show at the same place. zones: [Zone]; others: what the land round a zone gives way to besides the zones' own land
     (cities, a map of land no zone covers), 0 to 1 on the grid; land: the ground's land on the grid, `unit` of its
-    pixels a world unit, the grid `factor` times coarser than the canvas."""
+    pixels a world unit, the grid `factor` times coarser than the canvas. reach: coastal(land, unit), when the caller
+    has it already."""
     shape = land.shape
-    reach = coastal(land, unit)
+    reach = coastal(land, unit) if reach is None else reach
     laid = []
     first, second, holder = np.zeros(shape, np.float32), np.zeros(shape, np.float32), np.full(shape, -1, np.int32)
     for i, zone in enumerate(zones):
         at = grid_box(zone.box, factor)
-        window = _window(shape, at)
+        window = on_grid(shape, at)
         mine = resized(zone.land, at[2:]) > 0.5
         frame = resized(zone.frame, at[2:])
-        dist = ndimage.distance_transform_edt(~mine) / unit if mine.any() else np.full(mine.shape, FAR, np.float32)
+        dist = ndimage.distance_transform_edt(~mine) / unit if mine.any() else np.full(mine.shape, UNREACHED, np.float32)
         laid.append((at, window, mine, frame, dist))
         if window is None:
             continue
@@ -165,7 +173,7 @@ def territories(zones, others, land, unit, factor):
         holder[part] = np.where(bigger, i, holder[part])
         first[part] = np.where(bigger, theirs[piece], first[part])
     # Each zone's painting of the land round it, where it can show it, and the nearest own land among those that can.
-    avail, nearest = [], np.full(shape, FAR, np.float32)
+    avail, nearest = [], np.full(shape, UNREACHED, np.float32)
     for i, (at, window, mine, frame, dist) in enumerate(laid):
         if window is None:
             avail.append(None)
@@ -175,8 +183,8 @@ def territories(zones, others, land, unit, factor):
         inside = smooth(ndimage.distance_transform_edt(frame > 0.5)[piece] / unit / TERR_FRAME)
         a = inside * np.clip(1 - np.maximum(others_own, others[part]), 0, 1)
         avail.append(a)
-        nearest[part] = np.minimum(nearest[part], np.where(a > 0.01, dist[piece], FAR))
-    claims, total = [], np.zeros(shape, np.float32)
+        nearest[part] = np.minimum(nearest[part], np.where(a > 0.01, dist[piece], UNREACHED))
+    claims = []
     for (at, window, mine, frame, dist), a in zip(laid, avail):
         if window is None:
             claims.append(None)
@@ -184,7 +192,6 @@ def territories(zones, others, land, unit, factor):
         part, piece = window
         claim = a * np.exp(-np.clip(dist[piece] - nearest[part], 0, 60) / TERR_BLEND)
         claims.append(claim)
-        total[part] += claim
     given = share(laid, avail, claims, shape)
     out = []
     for zone, (at, window, mine, frame, dist), claim in zip(zones, laid, given):
@@ -199,9 +206,9 @@ def territories(zones, others, land, unit, factor):
         # Back on its picture: its own land crisp there, the rest at the grid's measure.
         off = ndimage.distance_transform_edt(~zone.land)
         deep = ndimage.distance_transform_edt(zone.land) / zone.unit
-        framed = smooth(ndimage.distance_transform_edt(zone.frame > 0.5) / SHORE_FRAME)    # (and its own sea)
-        whole = np.maximum(smooth(1 - off / TERR_MARGIN), resized(shore, zone.size) * framed)
         inside = ndimage.distance_transform_edt(zone.frame > 0.5)
+        framed = smooth(inside / SHORE_FRAME)                                             # (and its own sea)
+        whole = np.maximum(smooth(1 - off / TERR_MARGIN), resized(shore, zone.size) * framed)
         at_sea = np.clip(resized(sea, zone.size), 0, 1) * (1 - zone.land)
         feather = 1 - at_sea * (1 - smooth(inside / SEA_FEATHER))
         cover = (np.maximum(whole, resized(beyond, zone.size)) * zone.frame * feather).astype(np.float32)

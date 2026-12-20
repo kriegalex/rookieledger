@@ -64,7 +64,7 @@ CITY_POWER = 3                      # how fast it loses to a neighbour towards i
 CONTINENT_EDGE = 0.12               # the same for a continent's picture over the world's
 FRAME = 0.05                        # of a continent's picture, at each side: its parchment frame
 CITY = 0.02                         # how much a city's map counts against the zone's own land it lies on
-SHORE = 9                           # pixels of a zone's picture: how far past its explored pieces its own land goes
+EXPLORED_PAST = 9                   # pixels of a zone's picture: how far past its explored pieces its own land goes
 # Gilneas is no zone of this client's tables, but its files still hold Gilneas's map from before the Cataclysm (uiMap
 # 179 of later clients: its parchment, coast and shallows, no towns). As OpenMap does, it is laid where Mists of
 # Pandaria Classic's tables place it, between the zones, its land found from points on it.
@@ -85,8 +85,9 @@ FAR, NEAR = 1300, 4000              # canvas widths in pixels: at FAR or less th
 BAND = 512                          # rows composed at once
 SQUARES = 256                       # minimap squares each process keeps decoded: a square is read for several tiles,
                                     # and a zoom's tiles near each other, column by column, need fewer than this
-WORKERS = 8                         # processes the closest zoom's tiles are written by, at most
-RUNS = 4                            # runs of columns per process: land and empty sea are not shared out evenly
+WORKERS = 8                         # processes the closest zoom's tiles are written by, at most, each a run of
+                                    # columns side by side (more runs than processes would balance their work, but a
+                                    # process's runs would then lie apart and need more squares, and more memory)
 QUALITY = 82
 QUARTER = 4                         # the ground's land and sea colour are worked out on a canvas this many times smaller
 
@@ -245,7 +246,7 @@ class Layer:
         self.pixels = np.asarray(picture.resize(size, Image.Resampling.LANCZOS), np.float32)
         if land is not None:
             # Its own land a little past its shore, soft at the edge: where the minimap shows at the closest zoom.
-            own = land.filter(ImageFilter.MaxFilter(SHORE)).filter(ImageFilter.GaussianBlur(SHORE)).resize(
+            own = land.filter(ImageFilter.MaxFilter(EXPLORED_PAST)).filter(ImageFilter.GaussianBlur(EXPLORED_PAST)).resize(
                 size, Image.Resampling.BILINEAR)
             self.own = np.asarray(own, np.float32) / 255
         if through is not None:
@@ -262,16 +263,15 @@ class Layer:
 
     def small(self, colour, cover, factor):
         """Adds this layer, `factor` times smaller, to a canvas as small: its colour weighted by its cover."""
-        h, w = colour.shape[:2]
-        left, top = round(self.left / factor), round(self.top / factor)
-        size = (max(1, round(self.pixels.shape[1] / factor)), max(1, round(self.pixels.shape[0] / factor)))
-        pixels = np.dstack([resized(self.pixels[..., c], size) for c in range(3)])
-        mine = np.clip(resized(self.cover, size), 0, 1)
-        x0, y0, x1, y1 = max(0, left), max(0, top), min(w, left + size[0]), min(h, top + size[1])
-        if x1 > x0 and y1 > y0:
-            part = (slice(y0 - top, y1 - top), slice(x0 - left, x1 - left))
-            colour[y0:y1, x0:x1] += pixels[part] * mine[part][..., None]
-            cover[y0:y1, x0:x1] += mine[part]
+        height, width = self.pixels.shape[:2]
+        at = territory.grid_box((self.left, self.top, self.left + width, self.top + height), factor)
+        pixels = np.dstack([resized(self.pixels[..., c], at[2:]) for c in range(3)])
+        mine = np.clip(resized(self.cover, at[2:]), 0, 1)
+        window = territory.on_grid(cover.shape, at)
+        if window:
+            part, piece = window
+            colour[part] += pixels[piece] * mine[piece][..., None]
+            cover[part] += mine[piece]
 
     own = None
 
@@ -291,9 +291,7 @@ class Layer:
             land[theirs] = np.maximum(land[theirs], self.own[mine] * np.minimum(1, self.cover[mine] * 4))
 
 
-def resized(a, size):
-    """A float array resized to `size` (width, height)."""
-    return np.asarray(Image.fromarray(a.astype(np.float32), "F").resize(size, Image.Resampling.BILINEAR))
+resized = territory.resized
 
 
 def shared(base, layers):
@@ -337,11 +335,11 @@ def land_of(world, continent_places, owned):
             mine[Y0:Y1, X0:X1] |= piece[Y0 - y0:Y1 - y0, X0 - x0:X1 - x0]
         # The zones' own land counts too: an island of a zone (Teldrassil) can be too pale for land_of.
         theirs = np.maximum(ground.land_of(art, mine), ndimage.gaussian_filter(mine.astype(np.float32), 1.5))
-        left, top = round(at_left / QUARTER), round(at_top / QUARTER)
-        w, h = max(1, round(width / QUARTER)), max(1, round(height / QUARTER))
-        piece = np.asarray(Image.fromarray(theirs, "F").resize((w, h), Image.Resampling.BILINEAR))
-        X0, Y0, X1, Y1 = max(0, left), max(0, top), min(small[0], left + w), min(small[1], top + h)
-        land[Y0:Y1, X0:X1] = np.maximum(land[Y0:Y1, X0:X1], piece[Y0 - top:Y1 - top, X0 - left:X1 - left])
+        at = territory.grid_box((at_left, at_top, at_left + width, at_top + height), QUARTER)
+        window = territory.on_grid(land.shape, at)
+        if window:
+            part, piece = window
+            land[part] = np.maximum(land[part], resized(theirs, at[2:])[piece])
     # Where a zone's own map shows open sea it is sea, whatever the continent's coarser map says; its own land is land.
     sea, own_land = np.zeros_like(land), np.zeros_like(land)
     for box, own, base, drawn, frame in owned:
@@ -354,17 +352,15 @@ def land_of(world, continent_places, owned):
 def place(into, piece, box, alpha=None, factor=QUARTER):
     """Lays a mask `piece` onto `into`, a canvas `factor` times smaller, at `box` of the canvas: keeping the larger, or,
     given `alpha` (of the piece's size too), over it as far as that goes."""
-    h, w = into.shape
-    left, top = round(box[0] / factor), round(box[1] / factor)
-    size = (max(1, round((box[2] - box[0]) / factor)), max(1, round((box[3] - box[1]) / factor)))
-    piece = np.clip(resized(piece, size), 0, 1)
-    x0, y0, x1, y1 = max(0, left), max(0, top), min(w, left + size[0]), min(h, top + size[1])
-    if x1 > x0 and y1 > y0:
-        part, mine = (slice(y0, y1), slice(x0, x1)), (slice(y0 - top, y1 - top), slice(x0 - left, x1 - left))
+    at = territory.grid_box(box, factor)
+    window = territory.on_grid(into.shape, at)
+    if window:
+        part, mine = window
+        piece = np.clip(resized(piece, at[2:]), 0, 1)
         if alpha is None:
             into[part] = np.maximum(into[part], piece[mine])
         else:
-            a = np.clip(resized(alpha, size), 0, 1)[mine]
+            a = np.clip(resized(alpha, at[2:]), 0, 1)[mine]
             into[part] = into[part] * (1 - a) + piece[mine] * a
 
 
@@ -462,12 +458,12 @@ def pictures(world):
     del far_layers                                          # (1.6 GB, and nothing after this reads them)
     unit = world.width / whole.width                       # canvas pixels per world unit: a pixel of the world's map
     land, own_land = land_of(world, placed, owned)
-    art, box, gilneas, frame = unzoned(world)
-    place(land, gilneas, box, alpha=frame)                 # its own outline, where its map is drawn
+    art, box, outline, frame = unzoned(world)
+    place(land, outline, box, alpha=frame)                 # Gilneas's own outline, where its map is drawn
     land = np.maximum(land, own_land)
     reach = territory.coastal(land, unit / QUARTER)
     sea_reach = Image.fromarray((reach * 255 + 0.5).astype(np.uint8), "L").resize(size, Image.Resampling.BILINEAR)
-    gilneas, others = unzoned_layer(art, box, gilneas, frame, own_land)
+    unzoned_map, others = unzoned_layer(art, box, outline, frame, own_land)
     cities, zone_maps = [], []
     for picture, own, box, frame in laid:
         if frame is None:
@@ -477,9 +473,9 @@ def pictures(world):
         else:
             zone_maps.append((picture, own, box, territory.Zone(picture.size, box, territory.own(own, frame), frame,
                                                                 unit)))
-    shares = territory.territories([z for *_, z in zone_maps], others, land, unit / QUARTER, QUARTER)
+    shares = territory.territories([z for *_, z in zone_maps], others, land, unit / QUARTER, QUARTER, reach)
     near_layers = [Layer(picture, box, 0, 1, land=own, through=cover, weight=weight)
-                   for (picture, own, box, _), (cover, weight) in zip(zone_maps, shares)] + cities + [gilneas]
+                   for (picture, own, box, _), (cover, weight) in zip(zone_maps, shares)] + cities + [unzoned_map]
     near, land = shared(underground(world, far, land, near_layers, zones), near_layers)
     return far, near, land, continents, zones
 
@@ -498,10 +494,9 @@ def cut_deep(world, near, land, folder, zoom, places=None, workers=None):
     job = (world, near, land, folder, zoom, places, minimaps)
     if workers == 1:
         return _deep_columns(job, columns)
-    # Runs of columns side by side, which need the same squares, handed out in turn; forked, the processes share the
-    # canvas unread. (A process the system kills fails the build: a pool of multiprocessing's would wait for it.)
-    count = min(len(columns), workers * RUNS)
-    runs = [columns[i * len(columns) // count:(i + 1) * len(columns) // count] for i in range(count)]
+    # Each process a run of columns side by side, which need the same squares; forked, they share the canvas unread.
+    # (A process the system kills fails the build: a pool of multiprocessing's would wait for it.)
+    runs = [columns[i * len(columns) // workers:(i + 1) * len(columns) // workers] for i in range(workers)]
     global _DEEP
     _DEEP = job
     try:
