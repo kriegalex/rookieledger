@@ -837,7 +837,7 @@ class Owners(unittest.TestCase):
         self.assertEqual(rows[2], [int(who[8, 2]), 1, int(who[8, 6]), 1, int(who[8, 8]), 1])
         self.assertTrue(all(sum(row[1::2]) == 3 for row in rows))
 
-    def test_a_cell_must_be_a_whole_number_of_the_grids_pixels(self):
+    def test_a_cell_must_be_a_multiple_of_the_grids_cell(self):
         with self.assertRaises(ValueError):
             build_world.owner_rows(np.zeros((4, 4), np.int32), 10, 4)
 
