@@ -23,11 +23,12 @@ rectangle of the one above it. This puts them all on one canvas, the world's, wh
 The result is cut into the tiles a web map loads (tiles/<zoom>/<x>/<y>.webp). world.json says where things are: the
 canvas's size and, per continent and zone, its name and its box on the canvas, which is what turns a place of the
 API (a zone and a position in it) into a point of the world. The closest zoom has tiles only where there is land:
-world.json lists them (`deep`).
+world.json lists them (`deep`). Its `version` changes whenever a tile does: the page asks for the tiles under it, so
+that a browser never mixes the tiles of two builds it keeps in its cache.
 
 Needs Pillow, numpy and scipy. The art is Blizzard's; this only arranges it.
 """
-import argparse, json, struct, sys
+import argparse, hashlib, json, struct, sys
 from functools import lru_cache
 from pathlib import Path
 import numpy as np
@@ -489,6 +490,14 @@ def cut(far, near, folder):
     return top
 
 
+def version(folder):
+    """A short name for what the tiles under a folder hold: another whenever one of them changes."""
+    digest = hashlib.sha256()
+    for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+        digest.update(path.relative_to(folder).as_posix().encode() + b"\0" + path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
 def main():
     ap = argparse.ArgumentParser(description="Build the map page's picture of the world")
     ap.add_argument("cache", type=Path)
@@ -505,7 +514,8 @@ def main():
     deep = cut_deep(world, near, land, args.out / "tiles", top + 1) if args.install else []
     rounded = lambda box: [round(v, 1) for v in box]
     described = {
-        "build": world.data.build, "tile": TILE, "size": near.size, "max_zoom": top, "deep": deep,
+        "build": world.data.build, "version": version(args.out / "tiles"), "tile": TILE, "size": near.size,
+        "max_zoom": top, "deep": deep,
         "continents": {c: {"name": world.maps[c]["Name_lang"], "box": rounded(box)} for c, box in continents.items()},
         "zones": {z: {"name": world.maps[z]["Name_lang"], "continent": c, "box": rounded(box)} for z, (c, box) in zones.items()}}
     (args.out / "world.json").write_text(json.dumps(described, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")

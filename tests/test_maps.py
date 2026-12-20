@@ -227,5 +227,23 @@ class Territory(unittest.TestCase):
         self.assertFalse(sea[150, 270])                                     # never its own land
 
 
+class Version(unittest.TestCase):
+    def test_it_changes_with_a_tile_and_only_then(self):
+        with tempfile.TemporaryDirectory() as folder:
+            tiles = Path(folder)
+            (tiles / "0" / "0").mkdir(parents=True)
+            (tiles / "0" / "0" / "0.webp").write_bytes(b"one")
+            (tiles / "1" / "0").mkdir(parents=True)
+            (tiles / "1" / "0" / "1.webp").write_bytes(b"two")
+            first = build_world.version(tiles)
+            self.assertEqual(build_world.version(tiles), first)
+            (tiles / "1" / "0" / "1.webp").write_bytes(b"three")
+            self.assertNotEqual(build_world.version(tiles), first)
+            (tiles / "1" / "0" / "1.webp").write_bytes(b"two")
+            self.assertEqual(build_world.version(tiles), first)
+            (tiles / "1" / "0" / "1.webp").rename(tiles / "1" / "0" / "2.webp")      # a tile moved is another
+            self.assertNotEqual(build_world.version(tiles), first)
+
+
 if __name__ == "__main__":
     unittest.main()

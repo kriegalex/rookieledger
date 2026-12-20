@@ -111,7 +111,7 @@ function next() {
   while (loading < AT_ONCE && waiting.length) {
     const image = waiting.pop();          // the last asked for first: what the view shows now
     loading++;
-    image.src = `tiles/${image.dataset.key}.webp`;
+    image.src = `tiles/${image.dataset.key}.webp${world.version ? `?v=${world.version}` : ""}`;
   }
 }
 
@@ -803,7 +803,8 @@ function recalled() {
 async function start() {
   try {
     [world, names] = await Promise.all([
-      fetch("world.json").then((r) => r.json()), fetch("names.json").then((r) => r.json())]);
+      // (world.json asked of the server each time, the tiles being asked for under its version)
+      fetch("world.json", { cache: "no-cache" }).then((r) => r.json()), fetch("names.json").then((r) => r.json())]);
     names.creatures = names.creatures || {};
   } catch (error) {
     $("status").textContent = "La carte n'a pas pu être chargée.";
