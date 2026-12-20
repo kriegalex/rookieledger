@@ -387,8 +387,8 @@ python3 -m http.server 8080 --directory build/site                              
   the world, wait for the addon's line in the chat, leave the game and build the names again: the client has asked
   the server for them. The addon is taken out once every monster has a name; until then a monster shows by its
   number. The names are in the install's language. A vein or a herb is named after what it gives.
-- Places on a map that is not a zone of the two continents (a dungeon, an instance) are not shown. A city's places
-  are, where the city lies on its continent.
+- Places on a map that is neither a zone of the two continents nor Zéphras (a dungeon, an instance) are not shown. A
+  city's places are, where the city lies on its continent.
 - The lettering of the maps is part of the pictures: where zones meet, a neighbour's name can show twice.
 
 Serve `build/site` as static files. The page asks the API from another name than its own, so a content security
