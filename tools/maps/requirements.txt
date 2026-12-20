@@ -1,0 +1,7 @@
+# What build_world.py needs, pinned to the wheels CI installs (Python 3.15, Linux x86-64):
+#   python3 -m pip install --require-hashes --only-binary :all: -r tools/maps/requirements.txt
+# Elsewhere, any recent numpy and Pillow do.
+numpy==2.5.5 \
+    --hash=sha256:9c3e1ac3cd5d3329f4d38709ff4c21f0621bbe8779c094d6de8ec8347246fcdc
+pillow==13.0.0 \
+    --hash=sha256:8f36aa77f74b14a2103622b196402c71330e4e7cf4122ee45c854e9a01e0eecf

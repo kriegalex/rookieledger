@@ -8,3 +8,7 @@ updates:
     directory: /server
     schedule:
       interval: monthly
+  - package-ecosystem: pip      # what the map build needs, pinned in tools/maps/requirements.txt
+    directory: /tools/maps
+    schedule:
+      interval: monthly
