@@ -245,5 +245,49 @@ class Version(unittest.TestCase):
             self.assertNotEqual(build_world.version(tiles), first)
 
 
+class Unzoned(unittest.TestCase):
+    def test_its_land_grows_from_its_points_to_its_coast(self):
+        picture = drawn((400, 300), [(60, 60, 200, 240), (260, 80, 360, 200)])
+        land = ground.seeded_land(picture, [(130, 150)])
+        self.assertTrue(land[150, 130])
+        self.assertTrue(land[150, 66])                                      # out to its coast
+        self.assertFalse(land[150, 40])
+        self.assertFalse(land[140, 310])                                    # an island with no point is not its land
+
+    def test_it_fades_in_from_its_frame_and_leaves_out_its_corners(self):
+        frame = build_world.framed(1002, 668)
+        self.assertEqual(frame[334, 10], 0.0)
+        self.assertEqual(frame[334, 501], 1.0)
+        self.assertGreater(frame[334, 100], 0.0)
+        self.assertLess(frame[334, 100], 1.0)
+        self.assertEqual(frame[100, 100], 0.0)                              # a knot of the frame
+        self.assertGreater(frame[100, 200], 0.0)
+
+    def test_it_shows_its_land_and_shallows_never_a_zones_own_land(self):
+        art = drawn((200, 120), [(40, 20, 160, 100)])
+        land = np.zeros((120, 200), np.float32)
+        land[20:100, 40:160] = 1
+        frame = np.ones((120, 200), np.float32)
+        own = np.zeros((40, 60), np.float32)                                # a canvas QUARTER times smaller
+        own[:, 45:] = 1                                                     # a zone's own land, to the east
+        layer, drawn_ = build_world.unzoned_layer(art, (0, 0, 200, 120), land, frame, own, (240, 160))
+        self.assertAlmostEqual(float(layer.cover[60, 60]), 1.0, places=3)   # its land
+        self.assertAlmostEqual(float(layer.cover[60, 20]), 1.0, places=3)   # its shallows
+        self.assertEqual(float(layer.cover[60, 195]), 0.0)                  # the zone's
+        self.assertEqual(drawn_.size, (240, 160))
+        self.assertEqual(drawn_.getpixel((60, 60)), 255)
+        self.assertEqual(drawn_.getpixel((230, 150)), 0)                    # past its box
+        self.assertAlmostEqual(float(layer.weight[60, 60]), build_world.OTHERS, places=5)
+
+    def test_a_piece_is_laid_over_as_far_as_its_alpha_goes(self):
+        into = np.full((10, 10), 0.5, np.float32)
+        piece, alpha = np.ones((8, 8), np.float32), np.zeros((8, 8), np.float32)
+        alpha[:, 4:] = 1
+        build_world.place(into, piece, (0, 0, 8, 8), alpha=alpha, factor=1)
+        self.assertAlmostEqual(float(into[3, 1]), 0.5)
+        self.assertAlmostEqual(float(into[3, 6]), 1.0)
+        self.assertAlmostEqual(float(into[9, 9]), 0.5)                      # past it
+
+
 if __name__ == "__main__":
     unittest.main()
