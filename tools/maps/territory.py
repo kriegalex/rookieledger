@@ -10,9 +10,10 @@ painting fades out at its frame the next takes over and where none reaches the g
 land overlap, the one deeper inside its own has it.
 
 Where this is not OpenMap's: the claims are shared out with a cap (share()); a zone's sea is never found on its own
-land, and its frame is measured on its picture at full size, not through a smaller mask; the sea's lettering and
-compass roses are not masked out, nor is the land a zone yields to another (OpenMap's yielded land and island
-coasts); and the weights (ROUND, OWN_BLEND, and build_world's CITY) are this project's own.
+land, and its frame is measured on its picture at full size, not through a smaller mask; the names a zone prints
+on the land round it, the sea's lettering and its compass roses are not masked out, nor is the land a zone yields to
+another (OpenMap's yielded land and island coasts); and the weights (ROUND, OWN_BLEND, and build_world's CITY) are
+this project's own.
 
 A world unit is a pixel of the world's map, which is 1002 of them across. The territories are worked out on a grid
 of the canvas (ground.py's land is on it), then each is brought back to its picture.

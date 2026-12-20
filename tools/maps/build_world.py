@@ -34,10 +34,10 @@ the game draws it, at the canvas's scale, cut into its own tiles (tiles/<map>/<z
 closest in, and described in world.json under `apart`. Its airships' docks (`docks`) say where each one leaves the
 canvas and where it lands on the map apart, so that the page can take one from the other.
 
-Needs Pillow, numpy and scipy. The art is Blizzard's; this only arranges it.
+Needs Python 3.14 or later, Pillow, numpy and scipy. The art is Blizzard's; this only arranges it.
 """
 import argparse, hashlib, json, multiprocessing, os, struct, sys
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import FIRST_EXCEPTION, ProcessPoolExecutor, wait
 from functools import lru_cache
 from pathlib import Path
 import numpy as np
@@ -501,11 +501,17 @@ def cut_deep(world, near, land, folder, zoom, places=None, workers=None):
     _DEEP = job
     try:
         with ProcessPoolExecutor(workers, mp_context=multiprocessing.get_context("fork")) as pool:
+            # The first run to fail, whichever it is, stops the others: they would otherwise go on to the end.
             try:
-                return [tile for run in pool.map(_deep_run, runs) for tile in run]
+                written = [pool.submit(_deep_run, run) for run in runs]
+                wait(written, return_when=FIRST_EXCEPTION)
+                failed = next((run for run in written if run.done() and run.exception()), None)
+                if failed:
+                    raise failed.exception()
             except BaseException:
-                pool.terminate_workers()      # (the runs already handed out would otherwise go on to the end)
+                pool.terminate_workers()
                 raise
+            return [tile for run in written for tile in run.result()]
     finally:
         _DEEP = None
 

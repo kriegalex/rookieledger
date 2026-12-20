@@ -347,7 +347,8 @@ rarer ore, now and then, where a common one stands (gold where iron or mithril d
 that gave more than one ore has a yellow dot, and its card names the other ores. It reads the API from the visitor's
 browser, every place in one request (`/v1/places`); the address is the `API` constant at the top of `site/app.js`.
 
-The pictures and the names are not in the repository: they are Blizzard's, and are made from a game install.
+The pictures and the names are not in the repository: they are Blizzard's, and are made from a game install, with
+Python 3.14 or later and the packages of `tools/maps/requirements.txt`.
 
 ```sh
 python3 tools/maps/build_world.py build/cache build/site --install "<World of Warcraft folder>"   # tiles/ and world.json
@@ -380,9 +381,9 @@ python3 -m http.server 8080 --directory build/site                              
   build differs from the tables', and before its work it checks what it places by hand against the game's files
   (the islands only the world's map draws, Gilneas's land, the stretch of Westfall's map its parchment comes from,
   the airships' paths and docks), stopping and naming what no longer agrees. That catches a point the art has left
-  for the sea, not one moved a short way or onto other land. The cache
-  folder also keeps every monster name read so far (`creatures.<language>.json`): the game empties its own cache
-  when it is updated, so keep the folder from one build to the next.
+  for the sea, not one moved a short way or onto other land. The cache folder also keeps every monster name read
+  so far (`creatures.<language>.json`): the game empties its own cache when it is updated, so keep the folder from
+  one build to the next.
 - At the closest zoom the ground itself shows over each zone's own land: the game's minimap, which the build takes
   from the install square by square. Without `--install` there is no such zoom.
 - No name on the page comes from what members upload. Items are named from the game's tables. Those hold no

@@ -1,5 +1,5 @@
 """The parts of the map build that need neither the game nor the network: python3 -I -m unittest discover -s tests"""
-import struct, sys, tempfile, unittest
+import struct, sys, tempfile, time, unittest
 from unittest import mock
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).absolute().parent.parent / "tools" / "maps"))
@@ -346,6 +346,16 @@ class Territory(unittest.TestCase):
         self.assertGreater(weight_a[50, 101], weight_b[50, 1] * 3)         # A's own land runs deep there
         self.assertGreater(weight_b[50, 9], weight_a[50, 109] * 3)         # and B's there
 
+    def test_the_reach_to_sea_given_is_the_one_used(self):
+        zone, land = coast_zone((10, 50))
+        others = np.zeros(land.shape, np.float32)
+        (alone, _), = territory.territories([zone], others, land, 4.0, 1)
+        (given, _), = territory.territories([zone], others, land, 4.0, 1, territory.coastal(land, 4.0))
+        np.testing.assert_array_equal(given, alone)
+        (none, _), = territory.territories([zone], others, land, 4.0, 1, np.zeros(land.shape, np.float32))
+        self.assertGreater(alone[120, 229], 0.9)                           # 7.5 world units off the coast
+        self.assertLess(none[120, 229], 0.01)                              # with no reach to sea, none of it
+
     def test_a_zone_running_off_the_grid_shares_as_if_it_were_whole(self):
         land = np.ones((100, 200), np.float32)
         a, b = framed_zone((-40, 0, 120, 100), (60, 100)), framed_zone((80, 0, 200, 100), (170, 190))
@@ -545,11 +555,16 @@ class Apart(unittest.TestCase):
         real = build_world._deep_columns
         def failing(job, columns):
             if 0 in columns:
-                raise OSError("a full disk")
+                time.sleep(4)                                               # the first run, slow
+            if build_world.TILE // 2 * 10 in columns:
+                raise OSError("a full disk")                                # the last, failing at once
             return real(job, columns)
+        started = time.monotonic()
         with tempfile.TemporaryDirectory() as folder, mock.patch.object(build_world.os, "cpu_count", lambda: 8), \
                 mock.patch.object(build_world, "_deep_columns", failing), self.assertRaises(OSError):
             build_world.cut_deep(world, picture, land, Path(folder), 4, {2991: yards}, workers=3)
+        self.assertLess(time.monotonic() - started, 2)                      # not after the slow run
+        self.assertIsNone(build_world._DEEP)
 
     def test_its_picture_is_drawn_at_the_canvass_scale_north_up(self):
         world = self.world()
@@ -660,6 +675,17 @@ class Mixing(unittest.TestCase):
         self.assertEqual(out.getpixel((15, 524)), (10, 10, 10))
         self.assertGreater(land.getpixel((15, 610)), 200)
         self.assertEqual(land.getpixel((35, 610)), 0)
+
+
+    def test_a_layer_running_off_the_canvas_is_laid_on_the_smaller_one_where_it_falls(self):
+        colour, cover = np.zeros((10, 10, 3), np.float32), np.zeros((10, 10), np.float32)
+        ones = np.ones((20, 20), np.float32)
+        layer = build_world.Layer(Image.new("RGB", (20, 20), (200, 100, 0)), (-8, -8, 12, 12), 0, 1, through=ones)
+        layer.small(colour, cover, 4)                                       # (-2 to 3 on the smaller canvas)
+        np.testing.assert_allclose(cover[:3, :3], 1, atol=1e-5)
+        np.testing.assert_allclose(colour[1, 1], (200, 100, 0), atol=0.01)
+        self.assertEqual(float(cover[:, 3:].max()), 0.0)
+        self.assertEqual(float(cover[3:].max()), 0.0)
 
 
 class Cutting(unittest.TestCase):
