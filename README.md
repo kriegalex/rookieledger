@@ -375,10 +375,12 @@ python3 -m http.server 8080 --directory build/site                              
   than a hundred or so in a row.
 - The tables (zones, their rectangles, item names) come from wago.tools for the client build named in
   `tools/maps/gamedata.py`, and are kept in the cache folder, `build/cache`, which Git ignores. The textures are
-  kept there too, per client build (`blp-<build>-<language>`, the install's build): an older build's folder can be
-  deleted. The build says so when the install is newer than the tables, and stops before its work, naming them,
-  when the game's files no longer agree with what it places by hand: the islands only the world's map draws,
-  Gilneas's land, the stretch of Westfall's map its parchment comes from, the airships' paths and docks. The cache
+  kept there too, per client build: `blp-<build>-<language>` for the install's build, `blp-<build>` for the
+  tables' when they are downloaded. Another build's folder can be deleted. The build says so when the install's
+  build differs from the tables', and before its work it checks what it places by hand against the game's files
+  (the islands only the world's map draws, Gilneas's land, the stretch of Westfall's map its parchment comes from,
+  the airships' paths and docks), stopping and naming what no longer agrees. That catches a point the art has left
+  for the sea, not one moved a short way or onto other land. The cache
   folder also keeps every monster name read so far (`creatures.<language>.json`): the game empties its own cache
   when it is updated, so keep the folder from one build to the next.
 - At the closest zoom the ground itself shows over each zone's own land: the game's minimap, which the build takes
