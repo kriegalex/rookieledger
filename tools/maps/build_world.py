@@ -24,7 +24,12 @@ rectangle of the one above it. This puts them all on one canvas, the world's, wh
 The result is cut into the tiles a web map loads (tiles/<zoom>/<x>/<y>.webp). world.json says where things are: the
 canvas's size and, per continent and zone, its name and its box on the canvas, which is what turns a place of the
 API (a zone and a position in it) into a point of the world. The closest zoom has tiles only where there is land:
-world.json lists them (`deep`). Its `version` changes whenever a tile does: the page asks for the tiles under it, so
+world.json lists them (`deep`).
+
+A map whose world lies on no continent, Zéphras, is drawn apart, as OpenMap draws it: its own picture, the map as
+the game draws it, at the canvas's scale, cut into its own tiles (tiles/<map>/<zoom>/<x>/<y>.webp) with its minimap
+closest in, and described in world.json under `apart`. Its airships' docks (`docks`) say where each one leaves the
+canvas and where it lands on the map apart, so that the page can take one from the other. Its `version` changes whenever a tile does: the page asks for the tiles under it, so
 that a browser never mixes the tiles of two builds it keeps in its cache.
 
 Needs Pillow, numpy and scipy. The art is Blizzard's; this only arranges it.
@@ -42,6 +47,11 @@ import territory
 
 AZEROTH = 947                       # the world's map of the interface
 CONTINENTS = {1414: 1, 1415: 0}     # a continent's map of the interface -> the game's id of its world
+# Maps of the interface whose world is on no continent, drawn apart, each its own picture -> the game's id of its world.
+APART = {2521: 2991}                # Zéphras, reached by the airships (as in OpenMap, which opens its map from them)
+# The game's paths (TaxiPath) of the airships to Zéphras -> the zone of their dock: the Alterac Mountains (the Dalaran
+# skydock) and Mulgore. Named here, as OpenMap names them: the boxes of the zones round a dock overlap.
+AIRSHIPS = {11398: 1416, 11457: 1412}
 ZONE = "3"                          # UiMap.Type
 SCALE = 0.22                        # pixels per game yard at the closest zoom: about what a zone's picture holds
 TILE = 256                          # of the tiles this writes
@@ -65,6 +75,7 @@ UNZONED_FRAME = (30, 140)           # pixels of such a map in from its edge wher
 UNZONED_KNOT = 110                  # pixels of such a map: its corners, the frame's knots, are left out
 UNZONED_SHALLOWS = (22, 38)         # pixels of such a map off its coast where its sea is whole and where it is gone
 ADT = 1600 / 3                      # yards: the side of a square of the game's terrain, which is one minimap tile
+VOID = 10                           # of 255: a minimap's pixel no lighter than this shows the void, not ground
 MINIMAP = 0.9                       # how much the minimap covers the zones' pictures at the closest zoom, on land
 FAR, NEAR = 1300, 4000              # canvas widths in pixels: at FAR or less the world's map alone, from NEAR on
                                     # the zones in full
@@ -449,10 +460,12 @@ def pictures(world):
     return far, near, land, continents, zones
 
 
-def cut_deep(world, near, land, folder, zoom):
+def cut_deep(world, near, land, folder, zoom, places=None):
     """Writes the tiles of one zoom past the canvas, where there is land: the zones' pictures enlarged, with the
-    game's minimap over the zones' own land. Returns the tiles written, as "x/y"."""
-    minimaps = {game_world: world.minimap(game_world) for game_world in CONTINENTS.values()}
+    game's minimap over the zones' own land. places: {game's world: the place of it, (x, y) in yards, that a pixel of
+    `near` shows}, by default the continents on the canvas. Returns the tiles written, as "x/y"."""
+    places = places or {game_world: lambda px, py, w=game_world: world.yards(w, px, py) for game_world in CONTINENTS.values()}
+    minimaps = {game_world: world.minimap(game_world) for game_world in places}
     half = TILE // 2                          # pixels of the canvas one of these tiles shows
 
     @lru_cache(maxsize=64)
@@ -472,8 +485,8 @@ def cut_deep(world, near, land, folder, zoom):
             width, height = (box[2] - left) * 2, (box[3] - top) * 2
             mini, there = Image.new("RGB", (width, height)), Image.new("L", (width, height))
             for game_world, squares in minimaps.items():
-                north, west = world.yards(game_world, left, top)
-                south, east = world.yards(game_world, box[2], box[3])
+                north, west = places[game_world](left, top)
+                south, east = places[game_world](box[2], box[3])
                 across, down = width / (west - east), height / (north - south)       # pixels per yard
                 for column in range(int(32 - west / ADT), int(32 - east / ADT) + 1):
                     for row in range(int(32 - north / ADT), int(32 - south / ADT) + 1):
@@ -495,6 +508,50 @@ def cut_deep(world, near, land, folder, zoom):
             tile.save(path, "WEBP", quality=QUALITY, method=4)
             written.append(f"{left // half}/{top // half}")
     return written
+
+
+def apart(world, ui_map, game_world):
+    """A map drawn apart from the canvas: (its picture as big as SCALE makes it, its land on it, the place of its
+    world, (x, y) in yards, that a pixel of it shows, and backwards, the pixel of a place). Its land is where its
+    minimap shows ground: Zéphras's explored pieces are round patches of fog, which reach far past its coast."""
+    min_x, min_y, max_x, max_y = world.rect(ui_map, game_world)
+    size = (round((max_y - min_y) * SCALE), round((max_x - min_x) * SCALE))
+    picture = world.picture(ui_map).resize(size, Image.Resampling.LANCZOS)
+    yards = lambda px, py: (max_x - py / size[1] * (max_x - min_x), max_y - px / size[0] * (max_y - min_y))
+    pixel = lambda x, y: ((max_y - y) / (max_y - min_y) * size[0], (max_x - x) / (max_x - min_x) * size[1])
+    return picture, ground_of(world, game_world, size, pixel), yards, pixel
+
+
+def ground_of(world, game_world, size, pixel):
+    """Where a world's minimap shows ground (PIL "L" of `size`, 0 to 255), its squares laid by `pixel`, the pixel of
+    a place in yards. Past its edge the minimap is black: the void, with nothing under it."""
+    shown = np.zeros((size[1], size[0]), bool)
+    for (column, row), file_id in world.minimap(game_world).items():
+        x0, y0 = (round(v) for v in pixel((32 - row) * ADT, (32 - column) * ADT))
+        x1, y1 = (round(v) for v in pixel((31 - row) * ADT, (31 - column) * ADT))
+        if x1 <= max(x0, 0) or y1 <= max(y0, 0) or x0 >= size[0] or y0 >= size[1]:
+            continue
+        square = Image.open(world.data.texture(file_id)).convert("L").resize((x1 - x0, y1 - y0), Image.Resampling.BOX)
+        a, b = max(x0, 0), max(y0, 0)
+        piece = np.asarray(square)[b - y0:min(y1, size[1]) - y0, a - x0:min(x1, size[0]) - x0] > VOID
+        shown[b:b + piece.shape[0], a:a + piece.shape[1]] |= piece
+    shown = ndimage.binary_fill_holes(ndimage.binary_opening(shown, iterations=1))
+    return Image.fromarray((ndimage.gaussian_filter(shown.astype(np.float32), 1.5) * 255).round().astype(np.uint8))
+
+
+def docks(world, pixels):
+    """The airships' two ends: [{"world": (x, y) on the canvas, "zone": the zone of that dock, "apart": the map of the
+    interface it goes to, "at": (x, y) on that map's picture}]. pixels: {game's world: the pixel of a place of it, on
+    its picture}. A path's ends are its nodes where the airship waits (a Delay)."""
+    ends = []
+    for path, zone in AIRSHIPS.items():
+        stops = {int(r["ContinentID"]): (float(r["Loc_0"]), float(r["Loc_1"]))
+                 for r in world.data.table("TaxiPathNode") if int(r["PathID"]) == path and int(r["Delay"])}
+        here = next(w for w in stops if w in CONTINENTS.values())
+        there, ui_map = next((w, m) for m, w in APART.items() if w in stops)
+        x, y = stops[here]
+        ends.append({"world": world.box(here, (x, y, x, y))[:2], "zone": zone, "apart": ui_map, "at": pixels[there](*stops[there])})
+    return ends
 
 
 def cut(far, near, folder):
@@ -543,11 +600,21 @@ def main():
     # The minimap is read from an install only: from the mirror its thousands of squares would be refused.
     deep = cut_deep(world, near, land, args.out / "tiles", top + 1) if args.install else []
     rounded = lambda box: [round(v, 1) for v in box]
+    maps_apart, pixels = {}, {}
+    for ui_map, game_world in APART.items():
+        picture, own, yards, pixels[game_world] = apart(world, ui_map, game_world)
+        folder = args.out / "tiles" / str(ui_map)
+        highest = cut(picture, picture, folder)
+        maps_apart[ui_map] = {"name": world.maps[ui_map]["Name_lang"], "size": picture.size, "max_zoom": highest,
+                              "deep": cut_deep(world, picture, own, folder, highest + 1, {game_world: yards})
+                              if args.install else []}
     described = {
         "build": world.data.build, "version": version(args.out / "tiles"), "tile": TILE, "size": near.size,
         "max_zoom": top, "deep": deep,
         "continents": {c: {"name": world.maps[c]["Name_lang"], "box": rounded(box)} for c, box in continents.items()},
-        "zones": {z: {"name": world.maps[z]["Name_lang"], "continent": c, "box": rounded(box)} for z, (c, box) in zones.items()}}
+        "zones": {z: {"name": world.maps[z]["Name_lang"], "continent": c, "box": rounded(box)} for z, (c, box) in zones.items()},
+        "apart": maps_apart,
+        "docks": [{**end, "world": rounded(end["world"]), "at": rounded(end["at"])} for end in docks(world, pixels)]}
     (args.out / "world.json").write_text(json.dumps(described, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
     if args.preview:
         for name, picture in (("far", far), ("near", near)):
@@ -555,7 +622,9 @@ def main():
             small.thumbnail((2000, 2000), Image.Resampling.LANCZOS)
             small.save(args.out / f"preview-{name}.jpg", quality=85)
     print(f"{near.width}x{near.height} px, {len(zones)} zones on {len(continents)} continents, zoom 0 to {top}, "
-          f"and {len(deep)} tiles of zoom {top + 1}", file=sys.stderr)
+          f"and {len(deep)} tiles of zoom {top + 1}; apart: " + ", ".join(
+              f"{m['name']} {m['size'][0]}x{m['size'][1]} px, zoom 0 to {m['max_zoom']} and {len(m['deep'])} tiles of "
+              f"zoom {m['max_zoom'] + 1}" for m in maps_apart.values()), file=sys.stderr)
 
 
 if __name__ == "__main__":

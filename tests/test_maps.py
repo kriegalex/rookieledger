@@ -339,3 +339,71 @@ class Unzoned(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Apart(unittest.TestCase):
+    """Zéphras, drawn apart from the canvas, and the airships that reach it."""
+
+    def tables(self):
+        tables = Tables()
+        rows = tables.rows
+        rows["UiMap"].append({"ID": "2521", "Type": build_world.ZONE, "ParentUiMapID": str(build_world.AZEROTH), "Name_lang": "Isle"})
+        rows["UiMapXMapArt"].append({"UiMapID": "2521", "UiMapArtID": "200", "PhaseID": "0"})
+        rows["UiMapArt"].append({"ID": "200", "UiMapArtStyleID": "1"})
+        # 4000 yards north to south (x), 6000 west to east (y), as its picture's 1002 by 668.
+        rows["UiMapAssignment"].append({"UiMapID": "2521", "MapID": "2991", "UiMin_0": "0", "UiMin_1": "0", "UiMax_0": "1",
+                                        "UiMax_1": "1", "Region_0": "1000", "Region_1": "-1000", "Region_3": "5000", "Region_4": "5000"})
+        node = lambda path, world, x, y, delay: {"PathID": str(path), "ContinentID": str(world), "Loc_0": str(x),
+                                                 "Loc_1": str(y), "Loc_2": "600", "Delay": str(delay)}
+        rows["TaxiPathNode"] = [node(11398, 1, 6000, 1000, 30), node(11398, 1, 6100, 1100, 0), node(11398, 2991, 2000, 4000, 0),
+                                node(11398, 2991, 1500, 3000, 25), node(11457, 1, -2000, 0, 40), node(11457, 2991, 1600, 3500, 25),
+                                node(9999, 1, 0, 0, 10)]
+        return tables
+
+    def world(self):
+        world = build_world.World(self.tables())
+        world.tiles[200] = []                     # its picture blank: what is tested is where it goes
+        # One square of its minimap, column 26 and row 26 (x and y from 3200 down to 2667 yards), ground on its west
+        # half and the void, black, on its east half.
+        square = Image.new("L", (64, 64), 120)
+        square.paste(0, (32, 0, 64, 64))
+        self.folder = tempfile.TemporaryDirectory()
+        path = Path(self.folder.name) / "square.png"
+        square.save(path)
+        world.minimap = lambda game_world: {(26, 26): 7} if game_world == 2991 else {}
+        world.data.texture = lambda file_id: path
+        return world
+
+    def tearDown(self):
+        if hasattr(self, "folder"):
+            self.folder.cleanup()
+
+    def test_its_land_is_where_its_minimap_shows_ground(self):
+        world = self.world()
+        _, land, _, pixel = build_world.apart(world, 2521, 2991)
+        (left, top), (right, bottom) = pixel(3200, 3200), pixel(1600 / 3 * 5, 1600 / 3 * 5)
+        middle = (top + bottom) / 2
+        self.assertGreater(land.getpixel((round(left + (right - left) * 0.25), round(middle))), 250)
+        self.assertLess(land.getpixel((round(left + (right - left) * 0.75), round(middle))), 5)    # the void
+        self.assertEqual(land.getpixel((round(left) - 20, round(middle))), 0)                    # no square there
+
+    def test_its_picture_is_drawn_at_the_canvass_scale_north_up(self):
+        world = self.world()
+        picture, land, yards, pixel = build_world.apart(world, 2521, 2991)
+        self.assertEqual(picture.size, (round(6000 * build_world.SCALE), round(4000 * build_world.SCALE)))
+        self.assertEqual(land.size, picture.size)
+        self.assertEqual(yards(0, 0), (5000, 5000))                         # north-west: x and y at their most
+        self.assertEqual(yards(*picture.size), (1000, -1000))
+        for x, y in ((3000, 2000), (1200, 4800)):
+            self.assertTrue(np.allclose(yards(*pixel(x, y)), (x, y)))
+
+    def test_an_airships_ends_are_its_stops_on_a_continent_and_on_the_map_apart(self):
+        world = self.world()
+        _, _, _, pixel = build_world.apart(world, 2521, 2991)
+        ends = build_world.docks(world, {2991: pixel})
+        self.assertEqual(len(ends), 2)
+        self.assertEqual(ends[0]["world"], world.box(1, (6000, 1000, 6000, 1000))[:2])
+        self.assertEqual(ends[0]["at"], pixel(1500, 3000))                  # where it waits, not where it passes
+        self.assertEqual(ends[1]["world"], world.box(1, (-2000, 0, -2000, 0))[:2])
+        self.assertEqual({end["apart"] for end in ends}, {2521})
+        self.assertEqual([end["zone"] for end in ends], [1416, 1412])
