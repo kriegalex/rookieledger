@@ -14,6 +14,7 @@ const GLIDE = 260;                 // milliseconds a zoom or a jump takes
 const AT_ONCE = 8;                 // tiles asked of the server at the same time
 const RETRIES = 4;                 // times a tile the server refused is asked for again
 const CELL = 16;                   // window pixels: places of one kind nearer than this are drawn as one mark
+const DOCK = 11;                   // window pixels: the radius of an airship's dock
 // Pixels of the picture, which holds 0.22 a yard (tools/maps/build_world.py): veins gathered nearer than about 8 yards
 // stood in one place. It is one vein seen by two players, or one place where the game puts a common ore and, now and
 // then, a rarer one instead (gold where iron or mithril stands, silver where tin does): one pin tells both.
@@ -39,10 +40,17 @@ const ctx = canvas.getContext("2d");
 const $ = (id) => document.getElementById(id);
 
 let world = null;                  // world.json
+// What is shown, one at a time: the canvas of the world, or a map drawn apart from it (Zéphras). A sheet is
+// { id ("" for the world's), name, size, max_zoom, deep (tiles of the closest zoom, "x/y"), zones (as world.zones),
+// path (of its tiles under tiles/), docks: [{ x, y, to (the sheet the airship goes to), at (where it lands there),
+// zone (of the world's end) }],
+// left (its view when another was opened) }.
+const sheets = {};
+let sheet = null;
 let names = { items: {}, creatures: {} };   // names.json
 let view = { x: 0, y: 0, scale: 1 };   // the pixel of the picture at the centre of the window, and window pixels per pixel of it
 let glide = null;                  // the view being moved to: { from, to, since }
-const pins = [];                   // { x, y (pixels of the picture), layer, id, kinds, keys, map, u, v, count }
+const pins = [];                   // { x, y (pixels of its sheet's picture), sheet, layer, id, kinds, keys, map, u, v, count }
                                    // kinds: [{ id, count }], most gathered first (several only for veins), id that
                                    // of the first; keys: "layer:id" of each kind, made once (the search asks for them
                                    // of every pin); count: of them all
@@ -51,26 +59,34 @@ const details = new Map();         // "creature:1674" -> the API's Creature, onc
 const layers = { mining: true, herbalism: true, creature: true };
 let matches = null;                // while searching: the "layer:id" that match
 let sought = null;                 // while searching: { wanted, items } (what was typed, the ids of the items it names)
-const tiles = new Map();           // "zoom/x/y" -> Image
+const tiles = new Map();           // "zoom/x/y" (under its sheet's path) -> Image
 let chosen = null;                 // the pin whose detail is open
 let opened = 0;                    // details opened so far: an answer that comes back for an older one is dropped
 let drawn = false;
 
 // --- the world: from a place of the API to a point of the picture -----------------------------------------------
 
-// A place is a zone and a position in it, from its left and top edges; world.json gives the zone's box on the picture.
+// A place is a zone and a position in it, from its left and top edges; world.json gives the zone's box on the
+// picture of its sheet. Gives the point and the sheet, or null for a zone no sheet shows.
 function toWorld(map, u, v) {
-  const zone = world.zones[map];
-  if (!zone) return null;
-  const [left, top, right, bottom] = zone.box;
-  return { x: left + u * (right - left), y: top + v * (bottom - top) };
+  for (const s of Object.values(sheets)) {
+    const zone = s.zones[map];
+    if (!zone) continue;
+    const [left, top, right, bottom] = zone.box;
+    return { x: left + u * (right - left), y: top + v * (bottom - top), sheet: s.id };
+  }
+  return null;
 }
 
-// The zone under a point of the picture, and the position in it. The boxes of neighbours overlap: of those that
-// hold the point, the one it is nearest the middle of.
+function zoneOf(map) {
+  return Object.values(sheets).map((s) => s.zones[map]).find(Boolean);
+}
+
+// The zone under a point of the picture shown, and the position in it. The boxes of
+// neighbours overlap: of those that hold the point, the one it is nearest the middle of.
 function zoneAt(x, y) {
   let best = null;
-  for (const [id, zone] of Object.entries(world.zones)) {
+  for (const [id, zone] of Object.entries(sheet.zones)) {
     const [left, top, right, bottom] = zone.box;
     if (x < left || x > right || y < top || y > bottom) continue;
     const u = (x - left) / (right - left), v = (y - top) / (bottom - top);
@@ -92,13 +108,13 @@ function resize() {
 }
 
 function least() {
-  return Math.min(canvas.clientWidth / world.size[0], canvas.clientHeight / world.size[1]);
+  return Math.min(canvas.clientWidth / sheet.size[0], canvas.clientHeight / sheet.size[1]);
 }
 
 function clamp(v) {
   v.scale = Math.min(DEEPEST, Math.max(least(), v.scale));
-  v.x = Math.min(world.size[0], Math.max(0, v.x));
-  v.y = Math.min(world.size[1], Math.max(0, v.y));
+  v.x = Math.min(sheet.size[0], Math.max(0, v.x));
+  v.y = Math.min(sheet.size[1], Math.max(0, v.y));
   return v;
 }
 
@@ -116,7 +132,7 @@ function next() {
 }
 
 function tile(zoom, x, y) {
-  const key = `${zoom}/${x}/${y}`;
+  const key = `${sheet.path}${zoom}/${x}/${y}`;
   let image = tiles.get(key);
   if (!image) {
     image = new Image();
@@ -139,17 +155,17 @@ function tile(zoom, x, y) {
 
 // Draws the tiles of one zoom over the window. Returns false if one of them is not loaded yet.
 function drawTiles(zoom) {
-  const span = world.tile * 2 ** (world.max_zoom - zoom);   // pixels of the picture one tile of this zoom covers
+  const span = world.tile * 2 ** (sheet.max_zoom - zoom);   // pixels of the picture one tile of this zoom covers
   const w = canvas.clientWidth, h = canvas.clientHeight;
   const left = view.x - w / 2 / view.scale, top = view.y - h / 2 / view.scale;
   const x0 = Math.max(0, Math.floor(left / span)), y0 = Math.max(0, Math.floor(top / span));
-  const x1 = Math.min(Math.ceil(world.size[0] / span) - 1, Math.floor((left + w / view.scale) / span));
-  const y1 = Math.min(Math.ceil(world.size[1] / span) - 1, Math.floor((top + h / view.scale) / span));
+  const x1 = Math.min(Math.ceil(sheet.size[0] / span) - 1, Math.floor((left + w / view.scale) / span));
+  const y1 = Math.min(Math.ceil(sheet.size[1] / span) - 1, Math.floor((top + h / view.scale) / span));
   let whole = true;
   for (let x = x0; x <= x1; x++) {
     for (let y = y0; y <= y1; y++) {
       // The zoom past the picture's own has tiles only where there is land.
-      if (zoom > world.max_zoom && !world.deep.has(`${x}/${y}`)) continue;
+      if (zoom > sheet.max_zoom && !sheet.deep.has(`${x}/${y}`)) continue;
       const image = tile(zoom, x, y);
       if (!image) { whole = false; continue; }
       // A hair wider than its place, so that no line of the background shows between two tiles.
@@ -161,7 +177,7 @@ function drawTiles(zoom) {
 }
 
 function shown(pin) {
-  return layers[pin.layer] && found(pin);
+  return pin.sheet === sheet.id && layers[pin.layer] && found(pin);
 }
 
 // What is drawn is not every place. Far out, the places of one kind that fall in one small square are drawn as one
@@ -178,11 +194,11 @@ function marked() {
   if (list) return list;
   if (marks.size > 5) marks.clear();
   if (scale >= DEEPEST / 1.5) {
-    list = pins.filter(found);
+    list = pins.filter((pin) => pin.sheet === sheet.id && found(pin));
   } else {
     const size = CELL / scale, squares = new Map();
     for (const pin of pins) {
-      if (!found(pin)) continue;
+      if (pin.sheet !== sheet.id || !found(pin)) continue;
       const key = (Math.floor(pin.y / size) * 4194304 + Math.floor(pin.x / size)) * 4 + ORDER[pin.layer];
       const held = squares.get(key);
       if (!held) squares.set(key, pin);
@@ -236,15 +252,16 @@ function draw() {
   // Between two zooms of the tiles the finer one comes in over the coarser, by how far the view is between them:
   // where the two hold different pictures (the world's map far out, the zones' maps close in, the ground as the
   // game's minimap shows it closest of all), one dissolves into the other as the view moves.
-  const exact = world.max_zoom + Math.log2(view.scale);
-  const coarse = Math.min(world.max_zoom, Math.max(0, Math.floor(exact)));
+  const exact = sheet.max_zoom + Math.log2(view.scale);
+  const coarse = Math.min(sheet.max_zoom, Math.max(0, Math.floor(exact)));
   if (coarse > 1) drawTiles(coarse - 2);            // something to look at while the others load
   drawTiles(coarse);
-  if (exact > coarse && (coarse < world.max_zoom || world.deep.size)) {
+  if (exact > coarse && (coarse < sheet.max_zoom || sheet.deep.size)) {
     ctx.globalAlpha = Math.min(1, (exact - coarse) * 1.5);
     drawTiles(coarse + 1);
     ctx.globalAlpha = 1;
   }
+  for (const dock of sheet.docks) airship(...screen(dock));
   const radius = Math.round(2 * Math.max(3.5, Math.min(7, 4.5 + Math.log2(view.scale) * 1.2))) / 2;
   const dx = w / 2 - view.x * view.scale, dy = h / 2 - view.y * view.scale;
   for (const mark of marked()) {
@@ -326,6 +343,23 @@ function float() {
   card.style.visibility = sx < -12 || sy < -12 || sx > w + 12 || sy > h + 12 ? "hidden" : "";
 }
 
+// An airship's dock: a balloon over its gondola on a light disc, unlike any pin.
+function airship(x, y) {
+  ctx.beginPath();
+  ctx.arc(x, y, DOCK, 0, 2 * Math.PI);
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = "rgba(20,14,8,.85)";
+  ctx.stroke();
+  ctx.fillStyle = "#f3e6c4";
+  ctx.fill();
+  ctx.fillStyle = "#3a2a18";
+  ctx.beginPath();
+  ctx.ellipse(x, y - 2.5, 7, 4.2, 0, 0, 2 * Math.PI);
+  ctx.fill();
+  ctx.fillRect(x - 3, y + 3.5, 6, 2.5);
+  ctx.fillRect(x - 0.6, y + 1, 1.2, 3);
+}
+
 // The outline of a pin about a point: a diamond for a vein, a disc for a herb, a triangle for a monster, of about
 // the same area.
 function outline(c, layer, x, y, r) {
@@ -375,6 +409,27 @@ function goTo(box) {
     scale: 0.9 * Math.min(canvas.clientWidth / (right - left), canvas.clientHeight / (bottom - top)) });
   glide = { from: { ...view }, to, since: performance.now() };
   schedule();
+}
+
+// Shows another sheet, at a view of it (the whole of it by default). The view the last one was left at is kept, for
+// coming back to it.
+function show(id, to) {
+  if (id !== sheet.id) {
+    closeDetail();
+    sheet.left = { ...view };
+    sheet = sheets[id];
+    marks.clear();
+    glide = null;
+  }
+  view = clamp(to || sheet.left || { x: sheet.size[0] / 2, y: sheet.size[1] / 2, scale: 0 });
+  remember();
+  schedule();
+}
+
+// An airship takes the view to where it lands: a map apart whole, as the game opens it, or the world at its dock.
+function take(dock) {
+  const there = sheets[dock.to];
+  show(dock.to, dock.to ? null : { x: dock.at[0], y: dock.at[1], scale: Math.max(there.left ? there.left.scale : 0, 0.5) });
 }
 
 const pointers = new Map();
@@ -450,19 +505,33 @@ function nearest(px, py, reach) {
   return best;
 }
 
+// The dock under a point of the window, or null.
+function dockAt(px, py) {
+  return sheet.docks.find((dock) => {
+    const [sx, sy] = screen(dock);
+    return Math.hypot(sx - px, sy - py) <= DOCK + 2;
+  }) || null;
+}
+
+// Where an airship goes: the map apart it lands on, or the zone of the world it comes back to.
+function bound(dock) {
+  return dock.to ? sheets[dock.to].name : world.zones[dock.zone].name;
+}
+
 function hover(event) {
   if (!world) return;
   const [px, py] = at(event);
   const here = zoneAt(view.x + (px - canvas.clientWidth / 2) / view.scale, view.y + (py - canvas.clientHeight / 2) / view.scale);
-  const pin = nearest(px, py, 9);
-  canvas.style.cursor = pin ? "pointer" : "";
-  $("where").textContent = pin && pin.n ? `${pin.n} ${MANY[pin.layer]} : cliquer pour approcher`
+  const dock = dockAt(px, py), pin = dock ? null : nearest(px, py, 9);
+  canvas.style.cursor = pin || dock ? "pointer" : "";
+  $("where").textContent = dock ? `Dirigeable pour ${bound(dock)} : cliquer pour y aller`
+    : pin && pin.n ? `${pin.n} ${MANY[pin.layer]} : cliquer pour approcher`
     : pin ? label(pin) + " · " + place(pin.map, pin.u, pin.v)
-    : here ? place(here.id, here.u, here.v) : "Azeroth";
+    : here ? place(here.id, here.u, here.v) : sheet.name;
 }
 
 function place(map, u, v) {
-  return `${world.zones[map].name} ${(u * 100).toFixed(1)}, ${(v * 100).toFixed(1)}`;
+  return `${zoneOf(map).name} ${(u * 100).toFixed(1)}, ${(v * 100).toFixed(1)}`;
 }
 
 // --- what a pin is --------------------------------------------------------------------------------------------
@@ -605,6 +674,8 @@ async function open(pin, kind) {
 
 function pick(event) {
   const [px, py] = at(event);
+  const dock = dockAt(px, py);
+  if (dock) { take(dock); return; }
   const pin = nearest(px, py, 10);
   // A mark of several is approached, until its places come apart: at the closest every place is its own pin.
   if (pin && pin.n) zoomAt(2, px, py);
@@ -728,23 +799,24 @@ function pin(place, layer, kinds) {
   if (matches && sought) for (const key of fitting(made)) matches.add(key);
 }
 
-// The places of veins nearer than SPOT to the most gathered among them are one: [{ x, y, map, u, v (its), kinds }].
+// The places of veins nearer than SPOT to the most gathered among them, on one sheet, are one:
+// [{ x, y, sheet, map, u, v (its), kinds }].
 // The places are looked for in squares of SPOT's side, the one of the place and the eight around it.
 function spots(veins) {
   const made = [], squares = new Map();
   for (const vein of veins.sort((a, b) => b.count - a.count)) {
-    const sx = Math.floor(vein.x / SPOT), sy = Math.floor(vein.y / SPOT);
+    const sx = Math.floor(vein.x / SPOT), sy = Math.floor(vein.y / SPOT), on = vein.sheet;
     let spot = null;
     for (let i = -1; i <= 1 && !spot; i++) {
       for (let j = -1; j <= 1 && !spot; j++) {
-        spot = (squares.get(`${sx + i},${sy + j}`) || []).find((s) => Math.hypot(s.x - vein.x, s.y - vein.y) <= SPOT);
+        spot = (squares.get(`${on}:${sx + i},${sy + j}`) || []).find((s) => Math.hypot(s.x - vein.x, s.y - vein.y) <= SPOT);
       }
     }
     if (!spot) {
-      const { x, y, map, u, v } = vein;
-      spot = { x, y, map, u, v, kinds: [] };
+      const { x, y, sheet: of, map, u, v } = vein;
+      spot = { x, y, sheet: of, map, u, v, kinds: [] };
       made.push(spot);
-      squares.set(`${sx},${sy}`, [...(squares.get(`${sx},${sy}`) || []), spot]);
+      squares.set(`${on}:${sx},${sy}`, [...(squares.get(`${on}:${sx},${sy}`) || []), spot]);
     }
     const kind = spot.kinds.find((k) => k.id === vein.id);
     if (kind) kind.count += vein.count;
@@ -764,7 +836,7 @@ async function load() {
   for (const map of places.maps) {
     for (const [layer, held] of [["mining", map.mining], ["herbalism", map.herbalism], ["creature", map.creatures]]) {
       for (const [id, flat] of Object.entries(held)) {
-        if (!world.zones[map.id]) { elsewhere += flat.length / 3; continue; }
+        if (!zoneOf(map.id)) { elsewhere += flat.length / 3; continue; }
         for (let i = 0; i < flat.length; i += 3) {
           const u = flat[i] / 1000, v = flat[i + 1] / 1000, place = { ...toWorld(map.id, u, v), map: map.id, u, v };
           if (layer === "mining") veins.push({ ...place, id: Number(id), count: flat[i + 2] });
@@ -788,15 +860,19 @@ function remember() {
   clearTimeout(remembering);
   remembering = setTimeout(() => {
     try {
-      history.replaceState(null, "", `#${view.x.toFixed(0)}/${view.y.toFixed(0)}/${view.scale.toFixed(3)}`);
+      history.replaceState(null, "", `#${sheet.id ? sheet.id + "/" : ""}${view.x.toFixed(0)}/${view.y.toFixed(0)}/${view.scale.toFixed(3)}`);
     } catch (error) { /* refused all the same: the address keeps the view before */ }
   }, 300);
 }
 
+// "#x/y/scale" for the world, "#map/x/y/scale" for a map apart.
 function recalled() {
-  const parts = location.hash.slice(1).split("/").map(Number);
-  if (parts.length !== 3 || !parts.every(Number.isFinite) || parts[2] <= 0) return false;
-  view = clamp({ x: parts[0], y: parts[1], scale: parts[2] });
+  const parts = location.hash.slice(1).split("/");
+  const id = parts.length === 4 ? parts.shift() : "";
+  const [x, y, scale] = parts.map(Number);
+  if (parts.length !== 3 || !sheets[id] || ![x, y, scale].every(Number.isFinite) || scale <= 0) return false;
+  sheet = sheets[id];
+  view = clamp({ x, y, scale });
   return true;
 }
 
@@ -810,13 +886,27 @@ async function start() {
     $("status").textContent = "La carte n'a pas pu être chargée.";
     return;
   }
-  world.deep = new Set(world.deep || []);
+  const docks = world.docks || [];
+  sheet = sheets[""] = { id: "", name: "Azeroth", size: world.size, max_zoom: world.max_zoom, deep: new Set(world.deep || []),
+    zones: world.zones, path: "", docks: docks.map((d) => ({ x: d.world[0], y: d.world[1], to: String(d.apart), at: d.at, zone: d.zone })) };
+  for (const [id, map] of Object.entries(world.apart || {})) {
+    sheets[id] = { id, name: map.name, size: map.size, max_zoom: map.max_zoom, deep: new Set(map.deep),
+      zones: { [id]: { name: map.name, box: [0, 0, ...map.size] } }, path: id + "/",
+      docks: docks.filter((d) => String(d.apart) === id).map((d) => ({ x: d.at[0], y: d.at[1], to: "", at: d.world, zone: d.zone })) };
+  }
+  // The world's buttons show the world, and glide on it; a map apart's shows it whole.
+  const onWorld = (box) => () => { if (sheet.id) show(""); goTo(box); };
   const whole = element("button", "Le monde");
-  whole.addEventListener("click", () => goTo([0, 0, ...world.size]));
+  whole.addEventListener("click", onWorld([0, 0, ...world.size]));
   $("continents").append(whole);
   for (const c of Object.values(world.continents)) {
     const button = element("button", c.name);
-    button.addEventListener("click", () => goTo(c.box));
+    button.addEventListener("click", onWorld(c.box));
+    $("continents").append(button);
+  }
+  for (const s of Object.values(sheets).filter((s) => s.id)) {
+    const button = element("button", s.name);
+    button.addEventListener("click", () => show(s.id, s.id === sheet.id ? { x: s.size[0] / 2, y: s.size[1] / 2, scale: 0 } : null));
     $("continents").append(button);
   }
   // With no view in the address, the page opens on the whole world. The view is set before the first drawing, which
