@@ -6,6 +6,7 @@ import numpy as np
 from scipy import ndimage
 from PIL import Image, ImageDraw
 import build_names
+import gamedata
 import build_world
 import ground
 import territory
@@ -161,6 +162,24 @@ class Ground(unittest.TestCase):
         np.testing.assert_allclose(out[:23, :32], on_land[:23, :32], atol=1)    # (float32 against float64)
         np.testing.assert_allclose(out[:, 32:], on_sea[:, 32:], atol=1)
         np.testing.assert_allclose(out[23:], on_sea[23:], atol=1)
+
+    def test_a_point_set_by_hand_off_its_land_is_told(self):
+        picture = drawn((300, 200), [(100, 60, 160, 140)])
+        self.assertEqual(ground.off_land(picture, [(130, 100), (250, 100), (130, 260)]), [(250, 100), (130, 260)])
+
+    def test_an_island_point_that_finds_the_sea_is_told(self):
+        picture = drawn((300, 200), [(110, 70, 150, 130)])                    # an island under ISLAND_MOST
+        self.assertEqual(ground.lost_islands(picture, [(130, 100), (250, 100)]), [(250, 100)])
+        # A sea as saturated as land, its waves' strokes closing round more than any island holds.
+        sea = Image.new("RGB", (300, 200), LAND)
+        ImageDraw.Draw(sea).ellipse((105, 60, 195, 140), outline=INK, width=3)
+        self.assertEqual(ground.lost_islands(sea, [(150, 100)]), [(150, 100)])
+
+    def test_a_stretch_of_parchment_off_its_land_is_told(self):
+        picture = drawn((300, 200), [(40, 20, 260, 180)])
+        self.assertFalse(ground.off_parchment(picture, (80, 110, 120, 190)))     # (top, left, bottom, right)
+        self.assertTrue(ground.off_parchment(picture, (0, 0, 15, 300)))          # the sea
+        self.assertTrue(ground.off_parchment(picture, (150, 110, 250, 190)))    # past the picture
 
     def test_a_tiling_repeats_and_its_grain_wraps(self):
         # (smooth, as a parchment's grain is: across a crop's plain edge it jumps, and only the fade hides that)
@@ -517,6 +536,14 @@ class Apart(unittest.TestCase):
         for x, y in ((3000, 2000), (1200, 4800)):
             self.assertTrue(np.allclose(yards(*pixel(x, y)), (x, y)))
 
+    def test_an_airship_path_the_tables_no_longer_have_is_told(self):
+        world = self.world()
+        self.assertEqual(build_world.stops(world, 11398), (1, (6000.0, 1000.0), 2521, (1500.0, 3000.0)))
+        with self.assertRaises(LookupError):
+            build_world.stops(world, 9999)                                  # a stop on a continent only
+        with self.assertRaises(LookupError):
+            build_world.stops(world, 12345)
+
     def test_an_airships_ends_are_its_stops_on_a_continent_and_on_the_map_apart(self):
         world = self.world()
         _, _, _, pixel = build_world.apart(world, 2521, 2991)
@@ -695,6 +722,24 @@ class Shores(unittest.TestCase):
         sea = ground.zone_sea(base, base, own, frame)
         self.assertTrue(sea[50, 350])
         self.assertFalse(sea[150, 310])
+
+class Build(unittest.TestCase):
+    def test_an_installs_build_is_its_products_active_version(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / ".build.info").write_text(
+                "Branch!STRING:0|Active!DEC:1|Build Key!HEX:16|Version!STRING:0|Product!STRING:0\n"
+                "eu|0|aa|1.60.1.70000|wowf\n"
+                "eu|1|bb|1.15.8.60000|wow_classic_era\n"
+                "eu|1|cc|1.60.1.71542|wowf\n", encoding="utf-8")
+            self.assertEqual(gamedata.install_build(folder, "wowf"), "1.60.1.71542")
+            self.assertEqual(gamedata.install_build(folder, "wow_classic_beta"), "1.60.1.71542")    # (its old name)
+            with self.assertRaises(LookupError):
+                gamedata.install_build(folder, "wow")
+
+    def test_without_an_install_textures_are_kept_under_the_tables_build(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(gamedata.GameData(folder, build="1.2.3.4").textures, Path(folder) / "blp-1.2.3.4")
+
 
 if __name__ == "__main__":
     unittest.main()

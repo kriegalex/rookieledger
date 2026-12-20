@@ -39,7 +39,12 @@ LAND_PIECE = 300                    # pixels of a continent's map: land smaller 
 # frame.
 WORLD_ISLANDS = ((384, 440), (531, 459), (596, 79), (566, 101), (584, 120), (620, 102), (880, 72), (875, 112))
 ISLAND_REACH = 50                   # pixels of the world's map: how far from its point an island can reach
+ISLAND_MOST = 2400                  # pixels of the world's map: more than an island's point finds is sea (its largest
+                                    # island is 1729; a point out at sea finds 2800 or more)
 COAST = 0.12                        # of the land's measure: how sharp the coast is
+PALE = 0.40                         # a map's saturation, blurred, under which seeded_land and islands take it for sea
+PARCHMENT = 0.65                    # a map's blank parchment is at least this saturated on average (Westfall's 0.79,
+                                    # its sea 0.47)
 
 
 def seamless(a, kx, ky, detail=False):
@@ -152,7 +157,7 @@ def seeded_land(picture, seeds):
     hsv = np.asarray(picture.filter(ImageFilter.GaussianBlur(1.5)).convert("HSV"), np.float32) / 255
     rise = (np.clip((0.62 - hsv[..., 2]) / 0.35, 0, 1) * 254).astype(np.uint8)        # its ink is the ridge
     markers = np.zeros(rise.shape, np.int16)
-    markers[ndimage.binary_erosion(ndimage.gaussian_filter(hsv[..., 1], 3) < 0.40, iterations=3)] = 1
+    markers[ndimage.binary_erosion(_pale(hsv), iterations=3)] = 1
     markers[:8], markers[-8:], markers[:, :8], markers[:, -8:] = 1, 1, 1, 1
     for x, y in seeds:
         markers[y - 3:y + 3, x - 3:x + 3] = 2
@@ -171,12 +176,41 @@ def islands(picture, points):
     for x, y in points:
         seeds[y - 2:y + 3, x - 2:x + 3] = True
     markers = np.where(ndimage.distance_transform_edt(~seeds) > ISLAND_REACH, 1, 0).astype(np.int16)
-    markers[ndimage.binary_erosion(ndimage.gaussian_filter(hsv[..., 1], 3) < 0.40, iterations=3)] = 1
+    markers[ndimage.binary_erosion(_pale(hsv), iterations=3)] = 1
     markers[seeds] = 2
     land = ndimage.watershed_ift(rise, markers) == 2
     land = ndimage.binary_opening(ndimage.binary_fill_holes(ndimage.binary_closing(land, iterations=3)), iterations=2)
     # The watershed stops where the ink starts: the coast is the ink, so it is taken in.
     return ndimage.gaussian_filter(ndimage.binary_dilation(land, iterations=2).astype(np.float32), 1.5)
+
+
+def _pale(hsv):
+    """Where a map (HSV, 0 to 1, blurred by 1.5 pixels) is as pale as its sea."""
+    return ndimage.gaussian_filter(hsv[..., 1], 3) < PALE
+
+
+def off_land(picture, points):
+    """Those of `points` ((x, y) in a map's pixels) that lie off the map or where it is as pale as its sea, by the
+    measure of seeded_land and islands: a point placed by hand that the map no longer agrees with."""
+    hsv = np.asarray(picture.filter(ImageFilter.GaussianBlur(1.5)).convert("HSV"), np.float32) / 255
+    pale = _pale(hsv)
+    h, w = pale.shape
+    return [(x, y) for x, y in points if not (0 <= x < w and 0 <= y < h) or pale[y, x]]
+
+
+def lost_islands(picture, points):
+    """Those of `points` whose island islands() no longer finds: off the map or its land (off_land), or run out to
+    sea (more than ISLAND_MOST)."""
+    lost = off_land(picture, points)
+    return lost + [p for p in points if p not in lost and (islands(picture, [p]) > 0.5).sum() > ISLAND_MOST]
+
+
+def off_parchment(picture, patch):
+    """Whether a stretch of a map (top, left, bottom, right) lies off it, or off its blank parchment."""
+    top, left, bottom, right = patch
+    if not (0 <= left < right <= picture.width and 0 <= top < bottom <= picture.height):
+        return True
+    return float(_saturation(picture, 5)[top:bottom, left:right].mean()) < PARCHMENT
 
 
 def sea_field(picture, land, painted=None):
