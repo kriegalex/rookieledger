@@ -13,6 +13,7 @@ const DEEPEST = 5;                 // window pixels per pixel of the picture, at
 const GLIDE = 260;                 // milliseconds a zoom or a jump takes
 const AT_ONCE = 8;                 // tiles asked of the server at the same time
 const RETRIES = 4;                 // times a tile the server refused is asked for again
+const AGAIN = 30000;               // ms after which a tile refused every time is asked for again, if still in view
 const CELL = 16;                   // window pixels: places of one kind nearer than this are drawn as one mark
 const DOCK = 11;                   // window pixels: the radius of an airship's dock
 // Pixels of the picture, which holds 0.22 a yard (tools/maps/build_world.py): veins gathered nearer than about 8 yards
@@ -134,6 +135,7 @@ function next() {
 function tile(zoom, x, y) {
   const key = `${sheet.path}${zoom}/${x}/${y}`;
   let image = tiles.get(key);
+  if (image && image.dataset.failed && performance.now() - Number(image.dataset.failed) > AGAIN) image = null;
   if (!image) {
     image = new Image();
     image.dataset.key = key;
@@ -144,6 +146,7 @@ function tile(zoom, x, y) {
       const tries = Number(image.dataset.tries) + 1;
       image.dataset.tries = String(tries);
       if (tries <= RETRIES) setTimeout(() => { waiting.push(image); next(); }, 700 * 2 ** tries);
+      else image.dataset.failed = String(performance.now());
       next();
     };
     tiles.set(key, image);
@@ -430,7 +433,8 @@ function show(id, to) {
 // An airship takes the view to where it lands: a map apart whole, as the game opens it, or the world at its dock.
 function take(dock) {
   const there = sheets[dock.to];
-  show(dock.to, dock.to ? null : { x: dock.at[0], y: dock.at[1], scale: Math.max(there.left ? there.left.scale : 0, 0.5) });
+  show(dock.to, dock.to ? { x: there.size[0] / 2, y: there.size[1] / 2, scale: 0 }
+    : { x: dock.at[0], y: dock.at[1], scale: Math.max(there.left ? there.left.scale : 0, 0.5) });
 }
 
 const pointers = new Map();
@@ -871,16 +875,21 @@ function remember() {
   }, 300);
 }
 
-// "#x/y/scale" for the world, "#map/x/y/scale" for a map apart.
+// The view the address names, { id: its sheet, to: the view }, or null: "#x/y/scale" for the world,
+// "#map/x/y/scale" for a map apart.
 function recalled() {
   const parts = location.hash.slice(1).split("/");
   const id = parts.length === 4 ? parts.shift() : "";
   const [x, y, scale] = parts.map(Number);
-  if (parts.length !== 3 || !Object.hasOwn(sheets, id) || ![x, y, scale].every(Number.isFinite) || scale <= 0) return false;
-  sheet = sheets[id];
-  view = clamp({ x, y, scale });
-  return true;
+  if (parts.length !== 3 || !Object.hasOwn(sheets, id) || ![x, y, scale].every(Number.isFinite) || scale <= 0) return null;
+  return { id, to: { x, y, scale } };
 }
+
+// An address pasted or edited in the open page shows its view (the page's own rewriting of it fires no event).
+window.addEventListener("hashchange", () => {
+  const at = world && recalled();
+  if (at) show(at.id, at.to);
+});
 
 async function start() {
   try {
@@ -917,7 +926,9 @@ async function start() {
   }
   // With no view in the address, the page opens on the whole world. The view is set before the first drawing, which
   // would otherwise ask for the tiles of a view no one sees.
-  if (!recalled()) view = clamp({ x: world.size[0] / 2, y: world.size[1] / 2, scale: 0 });
+  const at = recalled();
+  if (at) sheet = sheets[at.id];
+  view = clamp(at ? at.to : { x: world.size[0] / 2, y: world.size[1] / 2, scale: 0 });
   resize();
   try {
     const elsewhere = await load();
