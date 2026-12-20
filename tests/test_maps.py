@@ -470,6 +470,16 @@ class Apart(unittest.TestCase):
             red, green, _ = tile.getpixel(((x % half) * 2, (y % half) * 2))
             self.assertGreater(red - green, 60)                             # the minimap's colour, over the blank picture
 
+    def test_its_closest_zoom_comes_out_the_same_from_several_processes(self):
+        world = self.world()
+        picture, land, yards, _ = build_world.apart(world, 2521, 2991)
+        with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
+            alone = build_world.cut_deep(world, picture, land, Path(one), 4, {2991: yards}, workers=1)
+            shared = build_world.cut_deep(world, picture, land, Path(two), 4, {2991: yards}, workers=3)
+            self.assertEqual(shared, alone)
+            for tile in alone:
+                self.assertEqual((Path(one) / "4" / f"{tile}.webp").read_bytes(), (Path(two) / "4" / f"{tile}.webp").read_bytes())
+
     def test_its_picture_is_drawn_at_the_canvass_scale_north_up(self):
         world = self.world()
         picture, land, yards, pixel = build_world.apart(world, 2521, 2991)
