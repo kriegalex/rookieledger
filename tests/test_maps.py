@@ -1,5 +1,6 @@
 """The parts of the map build that need neither the game nor the network: python3 -I -m unittest discover -s tests"""
 import struct, sys, tempfile, unittest
+from unittest import mock
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).absolute().parent.parent / "tools" / "maps"))
 import numpy as np
@@ -518,10 +519,15 @@ class Apart(unittest.TestCase):
 
     def test_its_closest_zoom_comes_out_the_same_from_several_processes(self):
         world = self.world()
-        picture, land, yards, _ = build_world.apart(world, 2521, 2991)
-        with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
+        picture, _, yards, _ = build_world.apart(world, 2521, 2991)
+        land = Image.new("L", picture.size, 255)                            # (land everywhere: tiles in every run)
+        with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two, \
+                mock.patch.object(build_world.os, "cpu_count", lambda: 8), \
+                mock.patch.object(build_world, "_deep_columns", wraps=build_world._deep_columns) as runs:
             alone = build_world.cut_deep(world, picture, land, Path(one), 4, {2991: yards}, workers=1)
             shared = build_world.cut_deep(world, picture, land, Path(two), 4, {2991: yards}, workers=3)
+            self.assertEqual(runs.call_count, 1)                            # (the forked processes' calls not counted)
+            self.assertEqual(len(alone), 11 * 7)
             self.assertEqual(shared, alone)
             for tile in alone:
                 self.assertEqual((Path(one) / "4" / f"{tile}.webp").read_bytes(), (Path(two) / "4" / f"{tile}.webp").read_bytes())
@@ -618,7 +624,10 @@ class Mixing(unittest.TestCase):
         b = build_world.Layer(Image.new("RGB", (20, 20), (0, 0, 200)), (20, 600, 40, 620), 0, 1, through=ones * 0.5,
                               weight=ones)
         c = build_world.Layer(Image.new("RGB", (20, 20), (0, 200, 0)), (10, 502, 30, 522), 0, 1, through=ones, weight=ones)
-        out, land = build_world.shared(base, [a, b, c])
+        d = build_world.Layer(Image.new("RGB", (20, 20), (0, 201, 0)), (10, 700, 30, 720), 0, 1, through=ones * 0.5,
+                              weight=ones)
+        out, land = build_world.shared(base, [a, b, c, d])
+        self.assertEqual(out.getpixel((15, 710)), (5, 106, 5))                # 105.5, rounded
         self.assertEqual(out.getpixel((5, 610)), (10, 10, 10))
         self.assertEqual(out.getpixel((15, 610)), (200, 0, 0))
         self.assertEqual(out.getpixel((25, 610)), (150, 0, 50))                # three parts to one
