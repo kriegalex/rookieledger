@@ -3,6 +3,7 @@ import struct, sys, tempfile, unittest
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).absolute().parent.parent / "tools" / "maps"))
 import numpy as np
+from scipy import ndimage
 from PIL import Image, ImageDraw
 import build_names
 import build_world
@@ -96,7 +97,6 @@ class Zones(unittest.TestCase):
         self.assertEqual(left_out, [1457])         # not Mount Hyjal (a zone), not the city reaching out of Winterspring
 
 
-
 SEA, LAND, INK = (120, 128, 118), (214, 163, 70), (70, 45, 20)
 
 
@@ -141,20 +141,35 @@ class Ground(unittest.TestCase):
         np.testing.assert_allclose(field[10, 10], SEA, atol=6)
 
     def test_parchment_where_land_is_and_sea_elsewhere(self):
-        paper = (np.array([200.0, 150.0, 60.0]), np.zeros((8, 8, 3), np.float32))
-        sea = (np.array([0.0, 0.0, 0.0]), np.zeros((8, 8, 3), np.float32))
-        field = Image.new("RGB", (64, 40), SEA)
+        rng = np.random.default_rng(2)
+        paper = (np.array([200.0, 150.0, 60.0]), rng.normal(0, 6, (9, 11, 3)).astype(np.float32))
+        sea = (np.array([0.0, 0.0, 0.0]), rng.normal(0, 6, (7, 13, 3)).astype(np.float32))
+        ramp = np.round(np.linspace(60, 180, 40))[:, None, None] * np.ones((40, 64, 3))   # a sea changing downwards
+        field = Image.fromarray(ramp.astype(np.uint8), "RGB")
         land = Image.new("L", (64, 40), 0)
-        land.paste(255, (0, 0, 32, 40))
-        out = np.asarray(ground.compose(field, land, paper, sea, 1.0, band=16))
-        np.testing.assert_array_equal(out[20, 5], (200, 150, 60))
-        np.testing.assert_array_equal(out[20, 60], SEA)
+        land.paste(255, (0, 0, 32, 23))
+        out = ground.compose(field, land, paper, sea, 1.5, band=7)
+        # In bands as in one: each band takes its own rows of the sea, the land and the grains.
+        np.testing.assert_array_equal(np.asarray(out), np.asarray(ground.compose(field, land, paper, sea, 1.5)))
+        size, offset, share = ground.SECOND
+        grain = lambda tile, k: sum(t.rows(0, 40, 64) * w * k for t, w in (
+            (ground.Tiling(tile, 1.5), 1 - share), (ground.Tiling(tile, 1.5 * size, offset), share)))
+        on_land = np.clip(paper[0] + grain(paper[1], 1) + 0.5, 0, 255).astype(np.uint8)
+        on_sea = np.clip(ramp + grain(sea[1], ground.SEA_STRENGTH) + 0.5, 0, 255).astype(np.uint8)
+        out = np.asarray(out)
+        np.testing.assert_allclose(out[:23, :32], on_land[:23, :32], atol=1)    # (float32 against float64)
+        np.testing.assert_allclose(out[:, 32:], on_sea[:, 32:], atol=1)
+        np.testing.assert_allclose(out[23:], on_sea[23:], atol=1)
 
     def test_a_tiling_repeats_and_its_grain_wraps(self):
-        tile = np.random.default_rng(1).normal(0, 1, (30, 40, 3)).astype(np.float32)
+        # (smooth, as a parchment's grain is: across a crop's plain edge it jumps, and only the fade hides that)
+        noise = np.random.default_rng(1).normal(0, 1, (30, 40, 3))
+        tile = np.dstack([ndimage.gaussian_filter(noise[..., c], 3) for c in range(3)]).astype(np.float32)
         tiling = ground.Tiling(tile)
         rows = tiling.rows(25, 10, 90)
         np.testing.assert_array_equal(rows[5], tile[0][np.arange(90) % 40])        # row 30 is the tile's first again
+        moved = ground.Tiling(tile, offset=0.5).rows(0, 1, 90)                      # half a tile down and across
+        np.testing.assert_array_equal(moved[0], tile[15][(np.arange(90) + 20) % 40])
         grain = ground.seamless(tile, 8, 8, detail=True)
         self.assertEqual(grain.shape, (22, 32, 3))
         # Across the wrap the grain changes no more than between any two of its neighbouring columns.

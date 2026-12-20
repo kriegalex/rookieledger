@@ -394,11 +394,16 @@ addon for WoW Forever by jigrobbulus and its contributors (MIT licence):
 
 - `tools/maps/casc.py`, which reads the game's install, is OpenMap's `tools/casc/casc.py`, unchanged; its licence
   is `tools/maps/LICENSE-openmap`.
+- `tools/maps/ground.py`, which draws the land and sea between the zones, adapts OpenMap's way of filling those
+  gaps, and several of its functions come from OpenMap's `tools/map-preview`: how a map's land is found
+  (`render.py`), its parchment tile (`gapfill.py`), the seamless wrap and the filling of the sea's colour
+  (`sea.py`). `territory()` in `build_world.py`, which keeps each zone's map to its own land and coast, follows
+  `territory.py`. Each says where it comes from.
 - How the world is put together follows OpenMap's `ARCHITECTURE.md` and tools: one canvas on the world's map, the
   zones placed from the game's `UiMapAssignment` table and drawn fully explored from their overlay pieces, each
   zone given its own land, the layers coming in by zoom, the game's minimap for the closest view, and the
-  minimap's tiles read from each continent's WDT as OpenMap's `tools/map-data/minimap.py` does. The code here is
-  written for this page; the ideas are theirs.
+  minimap's tiles read from each continent's WDT as OpenMap's `tools/map-data/minimap.py` does. The rest of the
+  code is written for this page; the ideas are theirs.
 - The game's tables are read from [wago.tools](https://wago.tools), as OpenMap's tools read them.
 
 The maps, the minimap and the names of the game are Blizzard Entertainment's. Neither the MIT licence of this
@@ -407,9 +412,11 @@ repository nor OpenMap's covers them: the repository holds none of them, and the
 ## Development
 
 ```sh
-python3 -I -m unittest discover -s tests -v    # addon (under lua5.1, against a stub of the WoW API) and server
+python3 -I -m unittest discover -s tests -v    # addon (under lua5.1, against a stub of the WoW API), server, map build
 cd companion && go test ./...                  # CI runs these on Linux and on Windows
 ```
+
+The map build's tests need its packages, those of `tools/maps/requirements.txt`.
 
 The minimap button uses LibStub, CallbackHandler, LibDataBroker and LibDBIcon. They are not in the repository: the
 packager fetches them into the zip, each at the version `externals` names in `.pkgmeta`. A copy of

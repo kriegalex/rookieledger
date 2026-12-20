@@ -1,9 +1,9 @@
 """The ground of the near map: what shows under the zones' pictures and between them. Nothing is out of focus: land no
 zone's picture paints is the blank parchment of the zones' own maps, cut along the coast, and the sea is the same
 parchment as the zones' maps paint their sea, in the colour they paint it near them and the world's further out.
-This follows how OpenMap draws the
-gaps between its zones (its tools/map-preview: gapfill.py and sea.py, MIT, LICENSE-openmap); the art is Blizzard's,
-at its own resolution.
+This follows how OpenMap draws the gaps between its zones, and several functions here are adapted from its
+tools/map-preview (render.py, gapfill.py, sea.py; MIT, LICENSE-openmap), each saying which; the art is Blizzard's, at
+its own resolution.
 
 Needs numpy, Pillow and scipy.
 """
@@ -11,10 +11,13 @@ import numpy as np
 from PIL import Image, ImageFilter
 from scipy import ndimage
 
-WESTFALL = 1436                     # the zone whose map, unexplored, gives the parchment: a clean stretch of its land
-PAPER_PATCH = (170, 470, 320, 620)  # and of its open sea, top, left, bottom, right in its picture's pixels, and the
-SEA_PATCH = (330, 30, 500, 140)     # broadest shades of each kept in its grain: the sea's patch is smaller, and its
-PAPER_GRAIN, SEA_GRAIN = 40, 10     # broad shades would show it repeat
+WESTFALL = 1436                     # the zone whose map, unexplored, gives the parchment
+# Clean stretches of that map, top, left, bottom, right in its picture's pixels: of its land (OpenMap's) and of its
+# open sea.
+PAPER_PATCH, SEA_PATCH = (170, 320, 470, 620), (330, 30, 500, 140)
+# Pixels: the broadest shades kept in each one's grain. The sea's patch is smaller, and its broad shades would show
+# it repeat.
+PAPER_GRAIN, SEA_GRAIN = 40, 10
 SEA_STRENGTH = 0.6                  # of the sea's grain: lighter than its map's, for the same reason
 SECOND = (2.618, 0.41, 0.5)         # a second, larger layer of the same parchment: its size, its offset (of a tile),
                                     # its share. The two never line up, so the parchment does not show its tiles repeat
@@ -23,19 +26,24 @@ SEA_VARIATION = 0.35                # how much of the world's sea's own changes 
 PAINTED_OVER = 0.1                  # how much the world's sea counts where a zone paints its own
 SATURATED = 0.42                    # land on a continent's map is more saturated than its sea
 HATCH_STRIPE = 0.012                # how much more a pixel changes down than across where the sea is hatched
-FRAME_BAND = 0.035                  # of a continent's map at each side: its frame, never land
+FRAME_BAND = 0.035                  # of a continent's map at each side: its frame, never land (OpenMap takes 0.05,
+                                    # which here cuts into the south coasts)
+WORLD_FRAME = 0.06                  # of the world's map at each side: its frame, never sea to take a colour from
 SEA_GROWTH = 30                     # pixels of a zone's map: how far its open sea is grown back over the hatching
 LAND_PIECE = 300                    # pixels of a continent's map: land smaller than this is a speck
 # The islands only the world's map draws, none of them a zone: points on each one, in its picture's pixels. Their
 # coasts are found from there, as the colours alone do not part them from the sea's washes around them.
-WORLD_ISLANDS = ((384, 440), (531, 459), (596, 79), (566, 101), (584, 120), (620, 102))
+# The Eastern Kingdoms' northern tip and the island off it are among them: their continent's map cuts them off at its
+# frame.
+WORLD_ISLANDS = ((384, 440), (531, 459), (596, 79), (566, 101), (584, 120), (620, 102), (880, 72), (875, 112))
 ISLAND_REACH = 50                   # pixels of the world's map: how far from its point an island can reach
 COAST = 0.12                        # of the land's measure: how sharp the coast is
 
 
 def seamless(a, kx, ky, detail=False):
-    """A crop made to tile: its last kx columns and ky rows faded into its first. detail: a texture around zero,
-    whose contrast is kept through the fade, so that no faint band shows where it wraps."""
+    """A crop made to tile: its last kx columns and ky rows faded into its first. detail: a texture around zero, whose
+    contrast is kept through the fade, so that no faint band shows where it wraps. Adapted from OpenMap's sea.py (wrap).
+    """
     a = a.copy()
 
     def mix(x, y, r):
@@ -56,7 +64,8 @@ def seamless(a, kx, ky, detail=False):
 
 def parchment(picture, patch, grain):
     """A stretch of a map's parchment as (its colour, its grain: a seamless tile around zero), both RGB, 0 to 255.
-    grain: pixels; shades broader than this are left out of the grain."""
+    grain: pixels; shades broader than this are left out of the grain. Adapted from OpenMap's gapfill.py (paper_tile).
+    """
     top, left, bottom, right = patch
     patch = np.asarray(picture, np.float32)[top:bottom, left:right]
     broad = np.dstack([ndimage.gaussian_filter(patch[..., c], grain, mode="reflect") for c in range(3)])
@@ -75,7 +84,7 @@ def land_of(picture, owned):
     """Where a continent's map is land, 0 to 1 per pixel: its saturated parts, less the sea's hatching, its frame and
     its corners; and of those only the pieces that touch a zone's own land (`owned`, a mask of the map's size) or the
     largest one, so that its ship and sea serpents are not land. Holes left by the strokes of its mountains or its
-    lettering are filled."""
+    lettering are filled. Adapted from OpenMap's render.py (land_of)."""
     sat = np.asarray(picture.filter(ImageFilter.GaussianBlur(4)).convert("HSV"), np.float32)[..., 1] / 255
     soft = np.clip((sat - SATURATED) / 0.12, 0, 1)
     h, w = soft.shape
@@ -155,8 +164,11 @@ def sea_field(picture, land, painted=None):
     and coasts are left out and filled from around them, and the whole smoothed."""
     rgb = np.asarray(picture, np.float32)
     sea = ~ndimage.binary_dilation(land > 0.2, iterations=max(3, picture.width // 200))
-    weight = (sea & ~_ink(rgb)).astype(np.float32)
-    mean = (rgb * weight[..., None]).sum((0, 1)) / max(float(weight.sum()), 1.0)
+    frame = round(min(rgb.shape[:2]) * WORLD_FRAME)
+    open_sea = sea.copy()
+    open_sea[:frame], open_sea[-frame:], open_sea[:, :frame], open_sea[:, -frame:] = False, False, False, False
+    weight = (open_sea & ~_ink(rgb)).astype(np.float32)
+    mean = (rgb * weight[..., None]).sum((0, 1), dtype=np.float64) / max(float(weight.sum(dtype=np.float64)), 1.0)
     colour = (mean + (rgb - mean) * SEA_VARIATION) * weight[..., None]
     if painted is not None:
         theirs, cover = painted
@@ -175,7 +187,9 @@ def _ink(rgb):
 
 
 def _fill(colour, weight):
-    """Fills the holes of a weighted picture from around them, by halving it until nothing is missing and back."""
+    """Fills the holes of a weighted picture from around them, by halving it until nothing is missing and back.
+    colour: already multiplied by its weight, 0 to 1 per pixel. Adapted from OpenMap's sea.py (pushpull), which
+    multiplies by the weight again at the top: the same where weights are 0 or 1, not where they are in between."""
     h, w = weight.shape
     if min(h, w) < 4:
         mean = colour.sum((0, 1)) / max(float(weight.sum()), 1e-6)

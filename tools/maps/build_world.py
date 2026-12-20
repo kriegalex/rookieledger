@@ -153,15 +153,16 @@ class World:
         into.alpha_composite(piece, at)
         return piece
 
-    def picture(self, ui_map, with_land=False, explored=True):
+    def picture(self, ui_map, with_land=False, explored=True, with_base=False):
         """The map of the interface as the game draws it once every part of it is explored, or, not `explored`, before
         any is. with_land: also, as a second value, the zone's own land in it (0 to 255 per pixel): what its explored
-        pieces cover."""
+        pieces cover. with_base: also, last, the map before any of it is explored."""
         art = self.art[ui_map]
         layer = self.layers[art]
         width, height = int(layer["LayerWidth"]), int(layer["LayerHeight"])
         image, land = Image.new("RGBA", (width, height)), Image.new("L", (width, height))
         self._paste(image, self.tiles[art], width, height)
+        base = image.convert("RGB") if with_base else None
         for overlay in self.overlays.get(art, ()) if explored else ():
             rows = self.overlay_tiles.get(overlay["ID"])
             w, h = int(overlay["TextureWidth"]), int(overlay["TextureHeight"])
@@ -169,7 +170,8 @@ class World:
                 at = (int(overlay["OffsetX"]), int(overlay["OffsetY"]))
                 piece = self._paste(image, rows, w, h, at)
                 land.paste(ImageChops.lighter(land.crop((at[0], at[1], at[0] + w, at[1] + h)), piece.getchannel("A")), at)
-        return (image.convert("RGB"), land) if with_land else image.convert("RGB")
+        out = (image.convert("RGB"),) + ((land,) if with_land else ()) + ((base,) if with_base else ())
+        return out if len(out) > 1 else out[0]
 
     def city(self, zone):
         """Whether a zone's map is a city's: one with no explored pieces of its own."""
@@ -228,8 +230,8 @@ class Layer:
     def small(self, colour, cover, factor):
         """Adds this layer, `factor` times smaller, to a canvas as small: its colour weighted by its cover."""
         h, w = colour.shape[:2]
-        left, top = self.left // factor, self.top // factor
-        size = (max(1, self.pixels.shape[1] // factor), max(1, self.pixels.shape[0] // factor))
+        left, top = round(self.left / factor), round(self.top / factor)
+        size = (max(1, round(self.pixels.shape[1] / factor)), max(1, round(self.pixels.shape[0] / factor)))
         pixels = np.dstack([resized(self.pixels[..., c], size) for c in range(3)])
         mine = np.clip(resized(self.cover, size), 0, 1)
         x0, y0, x1, y1 = max(0, left), max(0, top), min(w, left + size[0]), min(h, top + size[1])
@@ -270,8 +272,9 @@ def smooth(t):
 def territory(land, unit):
     """(whole, beyond, near) over a zone's picture, each 0 to 1 per pixel: where its painting of its own land is whole
     (its explored pieces, closed and filled, TERR_MARGIN past them, to its frame); where its painting of the rest can
-    show (in from its frame by TERR_FRAME); and how near its own land each pixel is, for sharing with the others.
-    land: its own land (PIL "L"); unit: its picture's pixels per world unit."""
+    show (in from its frame by TERR_FRAME); and how near its own land each pixel is, for sharing with the others. land:
+    its own land (PIL "L"); unit: its picture's pixels per world unit. Adapted from OpenMap's territory.py
+    (terr_own_raw, terr_shared)."""
     own = ndimage.binary_fill_holes(ndimage.binary_closing(np.asarray(land) > 127, iterations=6))
     h, w = own.shape
     rows, cols = np.arange(h), np.arange(w)
@@ -333,7 +336,7 @@ def land_of(world, continent_layers, owned):
             mine[Y0:Y1, X0:X1] |= piece[Y0 - y0:Y1 - y0, X0 - x0:X1 - x0]
         # The zones' own land counts too: an island of a zone (Teldrassil) can be too pale for land_of.
         theirs = np.maximum(ground.land_of(art, mine), ndimage.gaussian_filter(mine.astype(np.float32), 1.5))
-        left, top = layer.left // QUARTER, layer.top // QUARTER
+        left, top = round(layer.left / QUARTER), round(layer.top / QUARTER)
         w, h = max(1, round(width / QUARTER)), max(1, round(height / QUARTER))
         piece = np.asarray(Image.fromarray(theirs, "F").resize((w, h), Image.Resampling.BILINEAR))
         X0, Y0, X1, Y1 = max(0, left), max(0, top), min(small[0], left + w), min(small[1], top + h)
@@ -397,10 +400,13 @@ def pictures(world):
         for zone, rect in rects.items():
             zone_box = world.box(game_world, rect)
             zones[zone] = (continent, zone_box)
-            picture, own = world.picture(zone, with_land=True)
-            owned.append((zone_box, own, world.picture(zone, explored=False)))
-            if not (world.city(zone) and world.inside(zone, rects)):
-                laid.append((picture, own, zone_box, units[continent]))
+            city = world.city(zone)
+            if city and world.inside(zone, rects):
+                continue
+            picture, own, base = world.picture(zone, with_land=True, with_base=True)
+            if not city:
+                owned.append((zone_box, own, base))
+            laid.append((picture, own, zone_box, units[continent]))
     far = shared(world.picture(AZEROTH).resize(size, Image.Resampling.LANCZOS), list(far_layers.values()))[0]
     land = land_of(world, far_layers, owned)
     unit = sum(units.values()) / len(units)
@@ -419,7 +425,7 @@ def cut_deep(world, near, land, folder, zoom):
     half = TILE // 2                          # pixels of the canvas one of these tiles shows
 
     @lru_cache(maxsize=64)
-    def ground(file_id):
+    def square(file_id):
         try:
             return Image.open(world.data.texture(file_id)).convert("RGB")
         except LookupError:
@@ -440,7 +446,7 @@ def cut_deep(world, near, land, folder, zoom):
                 across, down = width / (west - east), height / (north - south)       # pixels per yard
                 for column in range(int(32 - west / ADT), int(32 - east / ADT) + 1):
                     for row in range(int(32 - north / ADT), int(32 - south / ADT) + 1):
-                        picture = ground(squares.get((column, row), 0)) if (column, row) in squares else None
+                        picture = square(squares.get((column, row), 0)) if (column, row) in squares else None
                         if picture is None:
                             continue
                         # Edges rounded one by one, so that two squares side by side share theirs.
