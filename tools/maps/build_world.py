@@ -36,7 +36,7 @@ canvas and where it lands on the map apart, so that the page can take one from t
 
 Needs Pillow, numpy and scipy. The art is Blizzard's; this only arranges it.
 """
-import argparse, hashlib, json, struct, sys
+import argparse, hashlib, json, multiprocessing, os, struct, sys
 from functools import lru_cache
 from pathlib import Path
 import numpy as np
@@ -82,6 +82,9 @@ MINIMAP = 0.9                       # how much the minimap covers the zones' pic
 FAR, NEAR = 1300, 4000              # canvas widths in pixels: at FAR or less the world's map alone, from NEAR on
                                     # the zones in full
 BAND = 512                          # rows composed at once
+SQUARES = 256                       # minimap squares kept decoded: a square is read for several tiles, and a
+                                    # zoom's tiles near each other, column by column, need about as many
+WORKERS = 8                         # processes the closest zoom's tiles are written by, at most
 QUALITY = 82
 QUARTER = 4                         # the ground's land and sea colour are worked out on a canvas this many times smaller
 
@@ -157,6 +160,14 @@ class World:
                 if file_id:
                     tiles[(n % 64, n // 64)] = file_id
         return tiles
+
+    @lru_cache(maxsize=SQUARES)
+    def square(self, file_id):
+        """A minimap square (PIL RGB), decoded once for the whole build, or None when the game's files lack it."""
+        try:
+            return Image.open(self.data.texture(file_id)).convert("RGB")
+        except LookupError:
+            return None
 
     def zones(self, continent):
         return sorted(ui_map for ui_map, r in self.maps.items()
@@ -286,32 +297,32 @@ def shared(base, layers):
     """(`base` with the layers over it, the layers' own land on the canvas). Where several layers cover a pixel, each
     is there for its share of their weights together; the base shows through as far as their covers do not add up
     to one."""
-    out = np.asarray(base, np.float32).copy()
+    below = np.asarray(base)
+    out = np.empty(below.shape, np.uint8)               # (a band at a time in floats: the canvas whole would be 0.8 GB)
     lands = np.zeros(out.shape[:2], np.float32)
     for top in range(0, out.shape[0], BAND):
-        band = out[top:top + BAND]
+        band = below[top:top + BAND].astype(np.float32)
         colour, weight, cover = np.zeros_like(band), np.zeros(band.shape[:2], np.float32), np.zeros(band.shape[:2], np.float32)
         for layer in layers:
             layer.onto(colour, weight, cover, lands[top:top + BAND], top)
         cover = np.clip(cover, 0, 1)[..., None]
-        band[:] = band * (1 - cover) + colour / np.maximum(weight, 1e-9)[..., None] * cover
-    return (Image.fromarray(np.clip(out + 0.5, 0, 255).astype(np.uint8), "RGB"),
-            Image.fromarray(np.clip(lands * 255 + 0.5, 0, 255).astype(np.uint8), "L"))
+        band = band * (1 - cover) + colour / np.maximum(weight, 1e-9)[..., None] * cover
+        out[top:top + BAND] = np.clip(band + 0.5, 0, 255).astype(np.uint8)
+    return Image.fromarray(out, "RGB"), Image.fromarray(np.clip(lands * 255 + 0.5, 0, 255).astype(np.uint8), "L")
 
 
-def land_of(world, continent_layers, owned):
+def land_of(world, continent_places, owned):
     """Where land is, 0 to 1, on a canvas QUARTER times smaller: what a continent's own map draws as land, the zones'
     own land and the islands only the world's map draws, less what the zones' own maps show as open sea.
-    continent_layers: {continent: its Layer on the far picture}. owned: [(box, own land, map unexplored, map
+    continent_places: {continent: (left, top, width, height) of its picture on the canvas}. owned: [(box, own land, map unexplored, map
     explored, inside its frame)] of the zones."""
     small = (-(-world.width // QUARTER), -(-world.height // QUARTER))
     land = np.asarray(Image.fromarray(ground.islands(world.picture(AZEROTH), ground.WORLD_ISLANDS), "F").resize(
         small, Image.Resampling.BILINEAR))
     land = np.clip(land, 0, 1)
-    for continent, layer in continent_layers.items():
+    for continent, (at_left, at_top, width, height) in continent_places.items():
         art = world.picture(continent)
-        height, width = layer.pixels.shape[:2]
-        to_art = lambda x, y: ((x - layer.left) / width * art.width, (y - layer.top) / height * art.height)
+        to_art = lambda x, y: ((x - at_left) / width * art.width, (y - at_top) / height * art.height)
         mine = np.zeros((art.height, art.width), bool)
         for box, own, *_ in owned:
             (x0, y0), (x1, y1) = to_art(box[0], box[1]), to_art(box[2], box[3])
@@ -323,7 +334,7 @@ def land_of(world, continent_layers, owned):
             mine[Y0:Y1, X0:X1] |= piece[Y0 - y0:Y1 - y0, X0 - x0:X1 - x0]
         # The zones' own land counts too: an island of a zone (Teldrassil) can be too pale for land_of.
         theirs = np.maximum(ground.land_of(art, mine), ndimage.gaussian_filter(mine.astype(np.float32), 1.5))
-        left, top = round(layer.left / QUARTER), round(layer.top / QUARTER)
+        left, top = round(at_left / QUARTER), round(at_top / QUARTER)
         w, h = max(1, round(width / QUARTER)), max(1, round(height / QUARTER))
         piece = np.asarray(Image.fromarray(theirs, "F").resize((w, h), Image.Resampling.BILINEAR))
         X0, Y0, X1, Y1 = max(0, left), max(0, top), min(small[0], left + w), min(small[1], top + h)
@@ -439,8 +450,10 @@ def pictures(world):
             laid.append((picture, own, zone_box, frame))
     whole = world.picture(AZEROTH)
     far = shared(whole.resize(size, Image.Resampling.LANCZOS), list(far_layers.values()))[0]
+    placed = {c: (layer.left, layer.top, layer.pixels.shape[1], layer.pixels.shape[0]) for c, layer in far_layers.items()}
+    del far_layers                                          # (1.6 GB, and nothing after this reads them)
     unit = world.width / whole.width                       # canvas pixels per world unit: a pixel of the world's map
-    land, own_land = land_of(world, far_layers, owned)
+    land, own_land = land_of(world, placed, owned)
     art, box, gilneas, frame = unzoned(world)
     place(land, gilneas, box, alpha=frame)                 # its own outline, where its map is drawn
     land = np.maximum(land, own_land)
@@ -463,23 +476,44 @@ def pictures(world):
     return far, near, land, continents, zones
 
 
-def cut_deep(world, near, land, folder, zoom, places=None):
+def cut_deep(world, near, land, folder, zoom, places=None, workers=None):
     """Writes the tiles of one zoom past the canvas, where there is land: the zones' pictures enlarged, with the
     game's minimap over the zones' own land. places: {game's world: the place of it, (x, y) in yards, that a pixel of
-    `near` shows}, by default the continents on the canvas. Returns the tiles written, as "x/y"."""
+    `near` shows}, by default the continents on the canvas. workers: processes writing them, by columns of tiles (by
+    default as many as there are cores, up to WORKERS; one where processes cannot be forked). Returns the tiles
+    written, as "x/y"."""
     places = places or {game_world: lambda px, py, w=game_world: world.yards(w, px, py) for game_world in CONTINENTS.values()}
     minimaps = {game_world: world.minimap(game_world) for game_world in places}
+    columns = list(range(0, near.width, TILE // 2))
+    forks = "fork" in multiprocessing.get_all_start_methods()
+    workers = min(workers or WORKERS, os.cpu_count() or 1, len(columns)) if forks else 1
+    job = (world, near, land, folder, zoom, places, minimaps)
+    if workers == 1:
+        return _deep_columns(job, columns)
+    # Each worker a run of columns side by side, which need the same squares; forked, they share the canvas unread.
+    runs = [columns[i * len(columns) // workers:(i + 1) * len(columns) // workers] for i in range(workers)]
+    global _DEEP
+    _DEEP = job
+    try:
+        with multiprocessing.get_context("fork").Pool(workers) as pool:
+            return [tile for run in pool.map(_deep_run, runs) for tile in run]
+    finally:
+        _DEEP = None
+
+
+_DEEP = None                                # cut_deep's work, for the processes it forks
+
+
+def _deep_run(columns):
+    return _deep_columns(_DEEP, columns)
+
+
+def _deep_columns(job, columns):
+    """cut_deep's tiles of the columns starting at the canvas's pixels `columns`, in that order and top to bottom."""
+    world, near, land, folder, zoom, places, minimaps = job
     half = TILE // 2                          # pixels of the canvas one of these tiles shows
-
-    @lru_cache(maxsize=64)
-    def square(file_id):
-        try:
-            return Image.open(world.data.texture(file_id)).convert("RGB")
-        except LookupError:
-            return None
-
     written = []
-    for left in range(0, near.width, half):
+    for left in columns:
         for top in range(0, near.height, half):
             box = (left, top, min(left + half, near.width), min(top + half, near.height))
             own = land.crop(box)
@@ -493,7 +527,7 @@ def cut_deep(world, near, land, folder, zoom, places=None):
                 across, down = width / (west - east), height / (north - south)       # pixels per yard
                 for column in range(int(32 - west / ADT), int(32 - east / ADT) + 1):
                     for row in range(int(32 - north / ADT), int(32 - south / ADT) + 1):
-                        picture = square(squares.get((column, row), 0)) if (column, row) in squares else None
+                        picture = world.square(squares[(column, row)]) if (column, row) in squares else None
                         if picture is None:
                             continue
                         # Edges rounded one by one, so that two squares side by side share theirs.
@@ -535,10 +569,10 @@ def ground_of(world, game_world, size, pixel):
         x1, y1 = (round(v) for v in pixel((31 - row) * ADT, (31 - column) * ADT))
         if x1 <= max(x0, 0) or y1 <= max(y0, 0) or x0 >= size[0] or y0 >= size[1]:
             continue
-        try:
-            square = Image.open(world.data.texture(file_id)).convert("L").resize((x1 - x0, y1 - y0), Image.Resampling.BOX)
-        except LookupError:                   # (a square the game's files do not have, as cut_deep skips it)
+        square = world.square(file_id)
+        if square is None:                    # (a square the game's files do not have, as cut_deep skips it)
             continue
+        square = square.convert("L").resize((x1 - x0, y1 - y0), Image.Resampling.BOX)
         a, b = max(x0, 0), max(y0, 0)
         piece = np.asarray(square)[b - y0:min(y1, size[1]) - y0, a - x0:min(x1, size[0]) - x0] > VOID
         shown[b:b + piece.shape[0], a:a + piece.shape[1]] |= piece

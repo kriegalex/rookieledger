@@ -58,7 +58,8 @@ class GameData:
 
 def _write(path, data):
     """Writes a file of the cache whole or not at all: a build stopped halfway leaves no piece of a file that would
-    be taken for the file at the next one."""
-    part = path.with_name(path.name + ".part")
+    be taken for the file at the next one. (Each process its own piece: two of the map build's may write a file at
+    once.)"""
+    part = path.with_name(f"{path.name}.{os.getpid()}.part")
     part.write_bytes(data)
     part.replace(path)
