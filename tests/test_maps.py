@@ -491,5 +491,184 @@ class Apart(unittest.TestCase):
         self.assertEqual({end["apart"] for end in ends}, {2521})
         self.assertEqual([end["zone"] for end in ends], [1416, 1412])
 
+
+class Placing(unittest.TestCase):
+    def test_a_place_in_yards_has_its_pixel_north_west_at_the_top_left(self):
+        world = build_world.World(Tables())     # 20000 yards north to south, 10000 west to east, on the left half
+        self.assertEqual((world.width, world.height), (4400, 2933))
+        left, top, right, bottom = world.box(1, (9000, 4000, 10000, 5000))     # its northmost, westmost 1000 yards
+        self.assertAlmostEqual(left, 0)
+        self.assertAlmostEqual(top, 0)
+        self.assertAlmostEqual(right, 220)
+        self.assertAlmostEqual(bottom, 2933 / 20)
+        x, y = world.yards(1, right, bottom)
+        self.assertAlmostEqual(x, 9000)
+        self.assertAlmostEqual(y, 4000)
+
+    def test_the_minimaps_squares_are_read_by_column_and_row(self):
+        tables = Tables()
+        tables.rows["Map"] = [{"ID": "1", "WdtFileDataID": "5"}]
+        main, maid, n = bytearray(64 * 64 * 8), bytearray(64 * 64 * 32), 26 * 64 + 22
+        struct.pack_into("<I", main, n * 8, 1)
+        struct.pack_into("<I", maid, n * 32 + 28, 777)
+        struct.pack_into("<I", maid, 5 * 32 + 28, 778)                          # named, but with no terrain
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "wdt"
+            path.write_bytes(b"NIAM" + struct.pack("<I", len(main)) + main + b"DIAM" + struct.pack("<I", len(maid)) + maid)
+            tables.texture = lambda file_id: path
+            self.assertEqual(build_world.World(tables).minimap(1), {(22, 26): 777})
+
+
+    def test_a_maps_tiles_lie_by_column_across_and_row_down(self):
+        tables = Tables()
+        with tempfile.TemporaryDirectory() as folder:
+            for file_id, colour in (("1", (200, 0, 0)), ("2", (0, 0, 200))):
+                Image.new("RGB", (build_world.GRID, build_world.GRID), colour).save(Path(folder) / f"{file_id}.png")
+            tables.texture = lambda file_id: Path(folder) / f"{file_id}.png"
+            into = Image.new("RGBA", (2 * build_world.GRID, 2 * build_world.GRID))
+            build_world.World(tables)._paste(into, [{"FileDataID": "1", "ColIndex": "1", "RowIndex": "0"},
+                                                    {"FileDataID": "2", "ColIndex": "0", "RowIndex": "1"}],
+                                             *into.size)
+            g = build_world.GRID
+            self.assertEqual(into.getpixel((g + 5, 5)), (200, 0, 0, 255))     # second column, first row
+            self.assertEqual(into.getpixel((5, g + 5)), (0, 0, 200, 255))
+            self.assertEqual(into.getpixel((5, 5))[3], 0)
+
+    def test_a_mask_is_laid_at_its_box_on_the_coarser_canvas(self):
+        into = np.zeros((50, 50), np.float32)
+        into[30:40, 30:40] = 0.5
+        build_world.place(into, np.ones((40, 40), np.float32), (80, 40, 120, 80), factor=4)
+        self.assertEqual(into[15, 25], 1.0)                                    # (it covers 20 to 30 across, 10 to 20 down)
+        self.assertEqual(into[5, 25], 0.0)
+        self.assertEqual(into[15, 35], 0.0)
+        build_world.place(into, np.zeros((40, 40), np.float32), (120, 120, 160, 160), np.full((40, 40), 0.5), factor=4)
+        self.assertAlmostEqual(float(into[35, 35]), 0.25)                      # over it as far as its alpha goes
+
+
+class Mixing(unittest.TestCase):
+    def test_layers_show_by_their_weight_over_the_base_in_every_band(self):
+        base = Image.new("RGB", (40, 1100), (10, 10, 10))
+        ones = np.ones((20, 20), np.float32)
+        a = build_world.Layer(Image.new("RGB", (20, 20), (200, 0, 0)), (10, 600, 30, 620), 0, 1, through=ones,
+                              weight=ones * 3, land=Image.new("L", (20, 20), 255))
+        b = build_world.Layer(Image.new("RGB", (20, 20), (0, 0, 200)), (20, 600, 40, 620), 0, 1, through=ones * 0.5,
+                              weight=ones)
+        out, land = build_world.shared(base, [a, b])
+        self.assertEqual(out.getpixel((5, 610)), (10, 10, 10))
+        self.assertEqual(out.getpixel((15, 610)), (200, 0, 0))
+        self.assertEqual(out.getpixel((25, 610)), (150, 0, 50))                # three parts to one
+        self.assertEqual(out.getpixel((35, 610)), (5, 5, 105))                 # half covered: half the base
+        self.assertEqual(out.getpixel((15, 98)), (10, 10, 10))                 # the band above
+        self.assertGreater(land.getpixel((15, 610)), 200)
+        self.assertEqual(land.getpixel((35, 610)), 0)
+
+
+class Cutting(unittest.TestCase):
+    def test_far_out_the_far_picture_close_in_the_near_one(self):
+        far, near = Image.new("RGB", (5000, 300), (200, 0, 0)), Image.new("RGB", (5000, 300), (0, 0, 200))
+        with tempfile.TemporaryDirectory() as folder:
+            self.assertEqual(build_world.cut(far, near, Path(folder)), 5)
+            count = lambda zoom: len(list((Path(folder) / str(zoom)).rglob("*.webp")))
+            self.assertEqual([count(z) for z in range(6)], [1, 2, 3, 5, 10, 40])
+            colour = lambda zoom: Image.open(Path(folder) / str(zoom) / "0" / "0.webp").convert("RGB").getpixel((5, 5))
+            self.assertGreater(colour(5)[2], 180)                               # 5000 wide: the near picture
+            self.assertLess(colour(5)[0], 20)
+            self.assertGreater(colour(3)[0], 180)                               # 1250 wide: the far one
+            self.assertLess(colour(3)[2], 20)
+            self.assertTrue(60 < colour(4)[0] < 140 and 60 < colour(4)[2] < 140)    # 2500 wide: both
+
+
+def coast_zone(own, unit=4.0):
+    """A territory.Zone over a grid as fine as the canvas, 400 by 240, its own land the columns `own` (start, stop),
+    its frame two pixels wide; and that grid's land, its west half (the sea from column 200 on)."""
+    land = np.zeros((240, 400), np.float32)
+    land[:, :200] = 1
+    return framed_zone((0, 0, 400, 240), own, unit), land
+
+
+class Coast(unittest.TestCase):
+    def test_a_zones_painting_reaches_out_to_sea_only_near_the_coast(self):
+        zone, land = coast_zone((10, 50))
+        (cover, _), = territory.territories([zone], np.zeros(land.shape, np.float32), land, 4.0, 1)
+        self.assertGreater(cover[120, 150], 0.9)                               # the land round it
+        self.assertGreater(cover[120, 230], 0.9)                               # 7.5 world units off the coast
+        self.assertLess(cover[120, 300], 0.01)                                 # 25 of them: open sea
+
+    def test_its_own_sea_shows_off_its_own_coast_where_its_painting_gives_way(self):
+        zone, land = coast_zone((150, 200))
+        others = np.zeros(land.shape, np.float32)
+        others[:, 200:] = 1                                                    # a city's map out over the water
+        (cover, _), = territory.territories([zone], others, land, 4.0, 1)
+        self.assertGreater(cover[120, 230], 0.9)                               # 7.5 world units off its own land
+        self.assertLess(cover[120, 270], 0.01)                                 # 17.5 of them: no longer its own
+
+    def test_its_painted_sea_fades_in_from_its_frame_and_its_land_does_not(self):
+        zone, land = coast_zone((10, 50), unit=8.0)
+        land[:, 200:300] = 1                                                   # the coast 100 pixels off its frame
+        (cover, _), = territory.territories([zone], np.zeros(land.shape, np.float32), land, 8.0, 1)
+        self.assertLess(cover[120, 360], 0.6)                                  # 37 pixels inside its frame, at sea
+        self.assertGreater(cover[120, 360], 0.2)                               # (7.5 world units off the coast)
+        self.assertGreater(cover[120, 40], 0.99)                               # as far inside it, on its land
+
+
+    def test_a_zone_running_off_the_grid_shares_as_if_it_were_whole(self):
+        land = np.ones((100, 200), np.float32)
+        a, b = framed_zone((-40, 0, 120, 100), (60, 100)), framed_zone((80, 0, 200, 100), (170, 190))
+        (cover_a, _), (cover_b, _) = territory.territories([a, b], np.zeros((100, 200), np.float32), land, 4.0, 1)
+        self.assertGreater(cover_a[50, 40 + 30], 0.9)                         # the land round it, on the grid
+        self.assertGreater(cover_b[50, 117 - 80], 0.95)                        # at its frame B takes over
+        self.assertLess(cover_a[50, 40 + 117], 0.05)
+
+
+class Shores(unittest.TestCase):
+    def test_the_seas_hatching_is_not_land_though_it_touches_the_coast(self):
+        picture = drawn((400, 300), [(80, 60, 240, 240)])
+        pen = ImageDraw.Draw(picture)
+        for y in range(100, 200, 4):                                           # brown strokes across the sea
+            pen.rectangle((236, y, 320, y + 2), fill=LAND)
+        owned = np.zeros((300, 400), bool)
+        owned[140:160, 150:170] = True
+        land = ground.land_of(picture, owned)
+        self.assertGreater(land[150, 160], 0.9)
+        self.assertLess(land[150, 290], 0.1)
+
+    def test_near_the_zones_the_sea_takes_the_colour_they_paint_it(self):
+        picture = drawn((300, 200), [(100, 50, 200, 150)])
+        land = np.zeros((200, 300), np.float32)
+        land[50:150, 100:200] = 1
+        theirs = np.broadcast_to(np.array([40.0, 60.0, 140.0], np.float32), (200, 300, 3)).copy()
+        cover = np.zeros((200, 300), np.float32)
+        cover[30:170, 80:240] = 1
+        field = ground.sea_field(picture, land, (theirs, cover))
+        np.testing.assert_allclose(field[100, 225], theirs[0, 0], atol=6)
+        np.testing.assert_allclose(ground.sea_field(picture, land)[100, 225], SEA, atol=6)
+
+    def test_a_zones_open_sea_stops_at_its_own_land(self):
+        base = Image.new("RGB", (400, 300), LAND)
+        ImageDraw.Draw(base).rectangle((300, 0, 399, 299), fill=SEA)
+        own = np.zeros((300, 400), bool)
+        own[100:200, 250:320] = True                                           # its own land out into the sea
+        frame = np.zeros((300, 400), np.float32)
+        frame[8:-8, 8:-8] = 1
+        sea = ground.zone_sea(base, base, own, frame)
+        self.assertTrue(sea[50, 350])
+        self.assertFalse(sea[150, 310])
+
+    def test_a_parchments_colour_and_grain_are_its_patchs(self):
+        rng = np.random.default_rng(3)
+        picture = np.full((120, 200, 3), 30, np.float32)
+        picture[20:60, 50:150] = (200, 150, 60) + rng.normal(0, 4, (40, 100, 3))
+        colour, grain = ground.parchment(Image.fromarray(picture.round().astype(np.uint8), "RGB"), (20, 50, 60, 150), 10)
+        np.testing.assert_allclose(colour, (200, 150, 60), atol=1)
+        self.assertEqual(grain.shape, (40 - 24, 100 - 24, 3))
+
+    def test_its_coast_is_made_sharp(self):
+        ramp = Image.fromarray(np.repeat(np.linspace(0, 255, 41)[None].round().astype(np.uint8), 5, 0), "L")
+        sharp = np.asarray(ground.crisp(ramp))[2]
+        self.assertEqual(sharp[10], 0)                                         # a quarter of the way up: sea
+        self.assertEqual(sharp[30], 255)                                       # three quarters: land
+        self.assertTrue(100 < sharp[20] < 155)
+
+
 if __name__ == "__main__":
     unittest.main()
