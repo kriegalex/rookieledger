@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw
 import build_names
 import build_world
 import ground
+import territory
 
 
 def cache_file(creatures):
@@ -178,53 +179,100 @@ class Ground(unittest.TestCase):
         self.assertLess(seam, inside * 1.5)
 
 
+def framed_zone(box, own, unit=4.0):
+    """A territory.Zone over `box` of a grid as fine as the canvas, its picture as big, its own land the columns
+    `own` (start, stop), its frame two pixels wide."""
+    w, h = box[2] - box[0], box[3] - box[1]
+    land = np.zeros((h, w), bool)
+    land[:, own[0] - box[0]:own[1] - box[0]] = True
+    frame = np.zeros((h, w), np.float32)
+    frame[2:-2, 2:-2] = 1
+    return territory.Zone((w, h), box, land, frame, unit)
+
+
 class Territory(unittest.TestCase):
-    def test_a_zone_is_whole_on_its_land_and_fades_past_it(self):
-        land = Image.new("L", (300, 200), 0)
-        ImageDraw.Draw(land).rectangle((100, 60, 200, 140), fill=255)
-        whole, beyond, near = build_world.territory(land, 2.0)
-        self.assertAlmostEqual(float(whole[100, 150]), 1.0, places=3)       # its own land
-        self.assertGreater(float(whole[100, 202]), 0.5)                     # fading out past it
-        self.assertEqual(float(whole[100, 210]), 0.0)
-        self.assertAlmostEqual(float(beyond[100, 250]), 1.0, places=3)      # its painting of the rest, in from the frame
-        self.assertEqual(float(beyond[100, 5]), 0.0)                        # never its burnt frame
-        self.assertGreater(near[100, 210], near[100, 250])                  # nearer its own land, the stronger its claim
-        self.assertAlmostEqual(float(near[100, 150]), 1.0, places=3)
+    def test_its_frame_is_measured_on_each_side_and_its_corners_rounded(self):
+        picture = Image.new("RGB", (1002, 668), (200, 170, 110))
+        pen = ImageDraw.Draw(picture)
+        pen.rectangle((0, 0, 29, 667), fill=(60, 40, 20))                  # a wide burnt edge on the left
+        for box in ((0, 0, 1001, 17), (0, 650, 1001, 667), (984, 0, 1001, 667)):
+            pen.rectangle(box, fill=(60, 40, 20))
+        frame = territory.edge(picture)
+        self.assertEqual(float(frame[334, 25]), 0.0)
+        self.assertEqual(float(frame[334, 990]), 0.0)
+        self.assertEqual(float(frame[334, 501]), 1.0)
+        self.assertGreater(float(frame[334, 60]), 0.9)                     # in from its edge by its own measure
+        self.assertLess(float(frame[334, 36]), 0.5)
+        self.assertGreater(float(frame[38, 501]), 0.99)
+        self.assertLess(float(frame[38, 50]), 0.5)                         # a rounded corner
 
     def test_a_zones_sea_shows_only_near_a_coast(self):
         land = np.zeros((40, 100), np.float32)
         land[:, :50] = 1
-        reach = np.asarray(build_world.coastal(land, 1.0, (100, 40)))
-        self.assertEqual(reach[20, 20], 255)                                # land
-        self.assertEqual(reach[20, 55], 255)                                # just off the coast
-        self.assertEqual(reach[20, 90], 0)                                  # open sea
+        reach = territory.coastal(land, 2.0)
+        self.assertEqual(reach[20, 20], 1.0)                               # land
+        self.assertEqual(reach[20, 55], 1.0)                               # just off the coast
+        self.assertTrue(0.3 < reach[20, 80] < 0.95)                        # 15 world units off it: fading
+        self.assertEqual(reach[20, 95], 0.0)                               # open sea
 
-    def test_a_zone_keeps_off_the_open_sea_and_a_city_gives_way(self):
+    def test_where_one_zones_frame_ends_the_next_takes_over(self):
+        land = np.ones((100, 200), np.float32)
+        a, b = framed_zone((0, 0, 120, 100), (60, 100)), framed_zone((80, 0, 200, 100), (170, 190))
+        (cover_a, weight_a), (cover_b, weight_b) = territory.territories(
+            [a, b], np.zeros((100, 200), np.float32), land, 4.0, 1)
+        self.assertAlmostEqual(float(cover_a[50, 80]), 1.0, places=3)      # its own land
+        self.assertGreater(cover_a[50, 30], 0.9)                           # the land round it no other reaches
+        self.assertLessEqual(cover_a[50, 110] + cover_b[50, 30], 1.0001)   # shared, never more than whole
+        # At A's frame its painting is gone: B has the place whole, though A's own land is nearer.
+        self.assertGreater(cover_b[50, 117 - 80], 0.95)
+        self.assertLess(cover_a[50, 117], 0.05)
+        self.assertGreater(weight_b[50, 117 - 80], 0.5)                    # (not a weight too small to count)
+
+    def test_the_land_round_a_zone_gives_way_to_a_city(self):
+        land = np.ones((100, 120), np.float32)
+        others = np.zeros((100, 120), np.float32)
+        others[:, 80:] = 1
+        (cover, _), = territory.territories([framed_zone((0, 0, 120, 100), (10, 50))], others, land, 4.0, 1)
+        self.assertGreater(cover[50, 70], 0.9)
+        self.assertLess(cover[50, 100], 0.01)
+
+    def test_where_two_zones_own_land_overlap_the_deeper_has_it(self):
+        land = np.ones((100, 220), np.float32)
+        a, b = framed_zone((0, 0, 120, 100), (10, 110)), framed_zone((100, 0, 220, 100), (100, 210))
+        (_, weight_a), (_, weight_b) = territory.territories([a, b], np.zeros((100, 220), np.float32), land, 4.0, 1)
+        self.assertGreater(weight_a[50, 101], weight_b[50, 1] * 3)         # A's own land runs deep there
+        self.assertGreater(weight_b[50, 9], weight_a[50, 109] * 3)         # and B's there
+
+    def test_a_layer_counts_its_weight_and_a_city_gives_way(self):
         picture = Image.new("RGB", (300, 200), LAND)
-        land = Image.new("L", (300, 200), 0)
-        ImageDraw.Draw(land).rectangle((60, 40, 160, 160), fill=255)
+        cover = np.ones((200, 300), np.float32)
+        zone = build_world.Layer(picture, (0, 0, 300, 200), 0, 1, through=cover, weight=cover * 5)
+        self.assertAlmostEqual(float(zone.weight[100, 150]), 5.0, places=3)
         reach = Image.new("L", (300, 200), 255)
-        reach.paste(0, (220, 0, 300, 200))                                  # the open sea, far from any coast
-        zone = build_world.Layer(picture, (0, 0, 300, 200), 0.16, 3, land=land, unit=2.0, reach=reach)
-        self.assertGreater(zone.cover[100, 200], 0.9)                       # its painting of the land round it
-        self.assertEqual(zone.cover[100, 250], 0.0)                         # not the open sea
-        city = build_world.Layer(picture, (0, 0, 300, 200), 0.16, 3, land=Image.new("L", (300, 200), 0), unit=2.0,
-                                 reach=reach)
-        self.assertLess(city.weight[100, 110], zone.weight[100, 110] * 0.05)   # on the zone's own land, the zone's
-        self.assertGreater(city.cover[100, 110], 0.9)
+        reach.paste(0, (220, 0, 300, 200))
+        city = build_world.Layer(picture, (0, 0, 300, 200), 0.16, 3, land=Image.new("L", (300, 200), 0), reach=reach)
+        self.assertGreater(city.cover[100, 150], 0.9)
+        self.assertEqual(city.cover[100, 250], 0.0)                         # not out to sea
+        self.assertLess(city.weight[100, 150], zone.weight[100, 150] * 0.05)   # on a zone's own land, the zone's
 
     def test_open_sea_reaches_the_frame_and_a_lake_does_not(self):
-        picture = Image.new("RGB", (400, 300), LAND)
-        pen = ImageDraw.Draw(picture)
+        base = Image.new("RGB", (400, 300), LAND)
+        pen = ImageDraw.Draw(base)
         pen.rectangle((330, 0, 399, 299), fill=SEA)                        # the sea, out to the frame
         pen.ellipse((135, 135, 165, 165), fill=SEA)                        # a lake
+        drawn = base.copy()
+        ImageDraw.Draw(drawn).rectangle((300, 0, 329, 299), fill=SEA)       # its shallows, pale once explored
+        ImageDraw.Draw(drawn).rectangle((0, 0, 60, 299), fill=SEA)          # pale, but joined to no open sea
         own = np.zeros((300, 400), bool)
         own[100:200, 200:280] = True
-        sea = ground.zone_sea(picture, own)
+        frame = np.zeros((300, 400), np.float32)
+        frame[8:-8, 8:-8] = 1
+        sea = ground.zone_sea(base, drawn, own, frame)
         self.assertTrue(sea[150, 380])
-        self.assertTrue(sea[150, 310])                                      # grown back over the hatching to the coast
+        self.assertTrue(sea[150, 310])                                      # grown to its coast
+        self.assertFalse(sea[150, 290])
         self.assertFalse(sea[150, 150])
-        self.assertFalse(sea[150, 270])                                     # never its own land
+        self.assertFalse(sea[150, 30])
 
 
 class Version(unittest.TestCase):
@@ -270,14 +318,14 @@ class Unzoned(unittest.TestCase):
         frame = np.ones((120, 200), np.float32)
         own = np.zeros((40, 60), np.float32)                                # a canvas QUARTER times smaller
         own[:, 45:] = 1                                                     # a zone's own land, to the east
-        layer, drawn_ = build_world.unzoned_layer(art, (0, 0, 200, 120), land, frame, own, (240, 160))
+        layer, drawn_ = build_world.unzoned_layer(art, (0, 0, 200, 120), land, frame, own)
         self.assertAlmostEqual(float(layer.cover[60, 60]), 1.0, places=3)   # its land
         self.assertAlmostEqual(float(layer.cover[60, 20]), 1.0, places=3)   # its shallows
         self.assertEqual(float(layer.cover[60, 195]), 0.0)                  # the zone's
-        self.assertEqual(drawn_.size, (240, 160))
-        self.assertEqual(drawn_.getpixel((60, 60)), 255)
-        self.assertEqual(drawn_.getpixel((230, 150)), 0)                    # past its box
-        self.assertAlmostEqual(float(layer.weight[60, 60]), build_world.OTHERS, places=5)
+        self.assertEqual(drawn_.shape, (40, 60))
+        self.assertGreater(drawn_[15, 15], 0.99)
+        self.assertEqual(drawn_[35, 55], 0.0)                               # past its box
+        self.assertAlmostEqual(float(layer.weight[60, 60]), float(layer.cover[60, 60]), places=5)
 
     def test_a_piece_is_laid_over_as_far_as_its_alpha_goes(self):
         into = np.full((10, 10), 0.5, np.float32)

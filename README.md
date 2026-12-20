@@ -358,16 +358,17 @@ python3 -m http.server 8080 --directory build/site                              
 - `build_world.py` needs Pillow, numpy and scipy (`tools/maps/requirements.txt` names the versions CI tests with).
   On one canvas, the world's, it lays each continent's map over the world's map and every zone's map, fully
   explored, over that, where the game's tables say they are. Each zone's map is drawn over its own land and over
-  what it paints round it: where several zones paint the same place, the one whose own land is nearer has it, and a
-  zone's painted sea shows only near a coast. Gilneas, which is no zone of this client, is drawn from its map of
-  before the Cataclysm, which the game's files still hold, where later clients place it, as OpenMap draws it. Under
-  the zones' maps and between them lies the ground (`tools/maps/ground.py`, after OpenMap's way of filling its
-  gaps): land as the blank parchment of the zones' maps, cut along the coast the continents' maps draw, and sea as
-  the parchment the zones' maps paint their sea on, in the colour the zones paint it near them and the world's map
-  further out. Nothing is out of focus. The tiles of the far zooms hold the world's map, those of the close zooms
-  the zones', and the page dissolves one into the other as it zooms. The install gives the art in its own language;
-  without `--install` the textures are downloaded, in English, from wago.tools, which refuses more than a hundred or
-  so in a row.
+  what it paints round it (`tools/maps/territory.py`): where several zones paint the same place, each has a share of
+  it by how near its own land is, so that one hands over to the next where its frame ends, where their own land
+  overlaps the zone deeper inside its own has it, and a zone's painted sea shows only near a coast. Gilneas, which
+  is no zone of this client, is drawn from its map of before the Cataclysm, which the game's files still hold, where
+  later clients place it, as OpenMap draws it. Under the zones' maps and between them lies the ground
+  (`tools/maps/ground.py`, after OpenMap's way of filling its gaps): land as the blank parchment of the zones' maps,
+  cut along the coast the continents' maps draw, and sea as the parchment the zones' maps paint their sea on, in the
+  colour the zones paint it near them and the world's map further out. Nothing is out of focus. The tiles of the far
+  zooms hold the world's map, those of the close zooms the zones', and the page dissolves one into the other as it
+  zooms. The install gives the art in its own language; without `--install` the textures are downloaded, in English,
+  from wago.tools, which refuses more than a hundred or so in a row.
 - The tables (zones, their rectangles, item names) come from wago.tools for the client build named in
   `tools/maps/gamedata.py`, and are kept in the cache folder, `build/cache`, which Git ignores. That folder also
   keeps every monster name read so far (`creatures.<language>.json`): the game empties its own cache when it is
@@ -399,8 +400,9 @@ addon for WoW Forever by jigrobbulus and its contributors (MIT licence):
 - `tools/maps/ground.py`, which draws the land and sea between the zones, adapts OpenMap's way of filling those
   gaps, and several of its functions come from OpenMap's `tools/map-preview`: how a map's land is found
   (`render.py`, and from points on it, `gapfill.py`), its parchment tile (`gapfill.py`), the seamless wrap and the
-  filling of the sea's colour (`sea.py`). `territory()` in `build_world.py`, which keeps each zone's map to its own
-  land and coast, follows `territory.py`. Each says where it comes from.
+  filling of the sea's colour (`sea.py`). `tools/maps/territory.py`, which keeps each zone's map to its own land and
+  the land and coast round it, is adapted from `render.py` (its frames and territories), and so is the search for a
+  zone map's open sea in `ground.py`. Each says where it comes from.
 - How the world is put together follows OpenMap's `ARCHITECTURE.md` and tools: one canvas on the world's map, the
   zones placed from the game's `UiMapAssignment` table and drawn fully explored from their overlay pieces, each
   zone given its own land, the layers coming in by zoom, the game's minimap for the closest view, and the
