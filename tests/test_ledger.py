@@ -271,9 +271,10 @@ class GroupLog(unittest.TestCase):
             self.assertEqual([row[1:3] for row in lc.group_log(con)], [(1794800102, 10)], "lines are kept for a while only")
             con.close()
 
-    def test_kept_without_a_sort_or_a_file(self):
+    def test_kept_without_a_sort_a_file_or_a_scan(self):
         # The service may run with no writable folder but the database's. A sort that outgrows SQLite's cache would
-        # need a file elsewhere: the lines to drop are read from an index, and any sort left stays in memory.
+        # need a file elsewhere: the lines to drop are read from an index, and any sort left stays in memory. Every
+        # upload drops lines, so neither delete reads the whole log.
         with tempfile.TemporaryDirectory() as tmp:
             con = lc.connect(Path(tmp) / "ledger.sqlite")
             self.assertEqual(con.execute("PRAGMA temp_store").fetchone()[0], 2, "temporary data in memory")
@@ -286,6 +287,7 @@ class GroupLog(unittest.TestCase):
             for statement in deletes:
                 plan = [row[3] for row in con.execute("EXPLAIN QUERY PLAN " + statement)]
                 self.assertFalse([step for step in plan if "TEMP B-TREE" in step], plan)
+                self.assertFalse([step for step in plan if step.startswith("SCAN")], plan)
             con.close()
 
 

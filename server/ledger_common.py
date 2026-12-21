@@ -444,6 +444,8 @@ def connect(path=DB_PATH):
         -- The order in which store_group_log keeps the last lines of a record id: read from here, not sorted at
         -- every upload.
         CREATE INDEX IF NOT EXISTS group_log_recent ON group_log (origin, received_at, begun, seq);
+        -- The lines past GROUP_LOG_DAYS, which go at every upload: found here, not by reading the whole log.
+        CREATE INDEX IF NOT EXISTS group_log_age ON group_log (received_at);
         CREATE TABLE IF NOT EXISTS api_keys (
             key_hash TEXT PRIMARY KEY,     -- SHA-256 of the key: the key itself is shown once and never stored
             label TEXT NOT NULL,           -- the program the key was made for
