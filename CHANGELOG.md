@@ -1,3 +1,18 @@
+# RookieLedger v0.11.0
+
+- Whenever you fish, alone or in a group, the addon notes each cast in its log: where you stood, your Fishing skill,
+  your pole and its lure, the hour, your buffs, and what you caught or whether the fish got away. The sync app sends
+  it with the rest. Nothing changes in game yet: these notes are how fishing spots and catch rates will come to the
+  site, once there are enough of them.
+- A catch made while a mining, herb or skinning cast was still waiting for its window could be counted as a vein. It
+  no longer is.
+- The map draws every zone from its own map, Gilneas included, without blurred land between zones, and names the
+  zone under the pointer more reliably. Zéphras has a map of its own, opened from its airship docks. Veins found at
+  one spot show as one pin.
+- For who runs a site of their own: the upload service finds the log's lines older than 90 days by an index,
+  where it read the whole log at every upload. The index is made when the service starts.
+- Until version 1.0, RookieLedger is a beta: things can still change between versions.
+
 # RookieLedger v0.10.1
 
 - Some monsters showed `0x · you 1x` in their tooltip and hid your own loot: the site held only quest items for
